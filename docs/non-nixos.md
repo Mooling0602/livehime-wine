@@ -7,6 +7,7 @@ helper、DXVK 补丁和构建脚本；DXVK 上游源码在构建时拉取，不�
 
 ```text
 build/capture/bin/livehime-capture
+build/capture/bin/livehime-launch
 build/dxvk/bin/dxgi.dll
 build/dxvk/bin/d3d11.dll
 build/dxvk/bin/d3d10core.dll
@@ -91,7 +92,7 @@ make -j"$(nproc)"
 file build/capture/bin/livehime-capture
 ```
 
-不需要 root。也可以只安装 helper：
+不需要 root。也可以直接安装 helper 和 launcher：
 
 ```bash
 make install PREFIX="$HOME/.local"
@@ -154,11 +155,20 @@ wineboot -u
 脚本会：
 
 - 把 helper 安装到 `~/.local/bin/livehime-capture`；
+- 把 `livehime-launch` 安装到 `~/.local/bin/livehime-launch`；
 - 把 `dxgi.dll`、`d3d11.dll`、`d3d10core.dll`、`d3d9.dll` 复制到 prefix 的
   `system32`；
 - 首次安装时把原有 DLL 备份到 `system32/.livehime-backup`；
 - 清理旧方案的 `lhd.dll`；
-- 通过 `wine reg add` 设置 native DLL override。
+- 通过 `wine reg add` 设置 native DLL override；
+- 原地修改 Wine 生成的 Livehime 桌面入口，把名称改为
+  「哔哩哔哩直播姬（Wine 修复版）」，并在 `Exec` 前加入
+  `livehime-launch`。原入口备份为 `*.desktop.livehime-original`，卸载时
+  恢复；不会新增第二个菜单项。
+
+如果安装时还没有 Wine 桌面入口，脚本会提示，先启动一次 Livehime 生成入口，
+再重新运行安装脚本即可。只想安装文件和 DXVK、不修改菜单时可以设置
+`LIVEHIME_SKIP_DESKTOP=1`。
 
 如果 `~/.local/bin` 不在 `PATH`，可以改用：
 
@@ -177,15 +187,19 @@ wine reg query 'HKCU\Software\Wine\DllOverrides' /v dxgi
 
 ## 6. 运行
 
-先在一个终端启动 helper，并保持运行：
+从应用菜单打开「哔哩哔哩直播姬（Wine 修复版）」。launcher 会启动 helper，
+portal 随后要求选择共享屏幕；选择 Livehime 所在显示器，Livehime 会同时
+启动。helper 已在运行时，launcher 不会重复启动它。
+
+helper 日志默认写到 `~/.local/state/livehime-capture/helper.log`。捕获分辨率
+变化后，重启 helper 和 Livehime。也可以继续手动启动 helper：
 
 ```bash
 export WINEPREFIX="$HOME/.wine-livehime"
 livehime-capture
 ```
 
-portal 会要求选择共享屏幕；选择 Livehime 所在显示器。然后启动 Livehime。
-捕获分辨率变化后，重启 helper 和 Livehime。
+然后从菜单或命令行启动 Livehime；launcher 会复用现有 helper。
 
 helper 默认输出 raw BGRA。只有确认预览需要预编码时才设置：
 
@@ -256,6 +270,7 @@ export WINEPREFIX="$HOME/.wine-livehime"
 ```
 
 脚本会恢复 `.livehime-backup` 中的原 DLL、删除 native overrides 和 helper。
+同时恢复安装时改写的 Livehime 桌面入口，并删除 `livehime-launch`。
 如果没有备份目录，它不会删除现有 DLL，只移除 helper；此时请手动恢复
 prefix，或运行 `wineboot -u` 后重新建立 prefix。
 

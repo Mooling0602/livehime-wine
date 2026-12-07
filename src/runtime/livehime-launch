@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Start the PipeWire capture helper, then run the original Livehime command.
+#
+# The Wine .desktop entry is rewritten to put this script in front of its
+# existing Exec command, so the application menu remains a single entry.
+set -euo pipefail
+
+usage() {
+    echo "usage: livehime-launch <command> [args...]" >&2
+    echo "example: livehime-launch wine 'C:\\Program Files\\...\\livehime.lnk'" >&2
+}
+
+if [ "$#" -eq 0 ]; then
+    usage
+    exit 2
+fi
+
+case "$1" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+esac
+
+helper=${LIVEHIME_CAPTURE_BIN:-}
+if [ -z "$helper" ]; then
+    script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+    if [ -x "$script_dir/livehime-capture" ]; then
+        helper=$script_dir/livehime-capture
+    elif command -v livehime-capture >/dev/null 2>&1; then
+        helper=$(command -v livehime-capture)
+    else
+        helper=${HOME:?HOME is not set}/.local/bin/livehime-capture
+    fi
+fi
+
+if [ ! -x "$helper" ]; then
+    echo "livehime-launch: capture helper not found or not executable: $helper" >&2
+    echo "livehime-launch: reinstall, or set LIVEHIME_CAPTURE_BIN to its path" >&2
+    exit 127
+fi
+
+state_dir=${XDG_STATE_HOME:-${HOME:?HOME is not set}/.local/state}/livehime-capture
+log=${LIVEHIME_CAPTURE_LOG:-$state_dir/helper.log}
+if ! mkdir -p "$(dirname "$log")" 2>/dev/null; then
+    echo "livehime-launch: cannot create log directory for $log; using /dev/null" >&2
+    log=/dev/null
+fi
+
+# The helper uses its own flock, so a second launch exits immediately without
+# touching the shared-memory file. Do not wait for the portal here: the dialog
+# belongs to the helper, and Livehime should open while the user selects a screen.
+if command -v setsid >/dev/null 2>&1; then
+    setsid "$helper" >>"$log" 2>&1 &
+elif command -v nohup >/dev/null 2>&1; then
+    nohup "$helper" >>"$log" 2>&1 &
+else
+    "$helper" >>"$log" 2>&1 &
+fi
+
+exec "$@"

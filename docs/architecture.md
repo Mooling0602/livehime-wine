@@ -2,6 +2,17 @@
 
 ## 组件
 
+### livehime-launch
+
+应用菜单里的 Livehime 入口会先执行 `livehime-launch`。它按需启动
+`livehime-capture`，把 helper 的 stdout/stderr 追加到
+`$XDG_STATE_HOME/livehime-capture/helper.log`，再用 `exec` 运行原来的 Wine
+命令。helper 使用 `$XDG_RUNTIME_DIR/livehime-capture/lock` 的 `flock` 保证
+单实例；launcher 重复启动 helper 时，第二个实例会立即退出，不会清空共享
+内存。安装脚本原地改写 Wine 生成的 `.desktop`：名称追加「（Wine 修复版）」，
+`Exec` 前插入 launcher；这样菜单中仍然只有一个入口，原文件备份后可在卸载时
+恢复。
+
 ### livehime-capture
 
 宿主进程，通过 PipeWire 的 `pipewire` 库连接屏幕捕获源。它把一帧 BGRA

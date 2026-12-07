@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -82,6 +83,50 @@ struct request_state
 
 static struct capture capture;
 static volatile sig_atomic_t running = 1;
+static int lock_fd = -1;
+
+/* Keep a second helper from truncating the shared-memory file while the
+ * first one is still talking to the portal. */
+static int capture_lock(void)
+{
+    char *directory, *path;
+    int fd;
+
+    directory = g_build_filename(g_get_user_runtime_dir(), "livehime-capture", NULL);
+    if (g_mkdir_with_parents(directory, 0700) < 0)
+    {
+        fprintf(stderr, "create runtime directory %s: %s\n", directory, strerror(errno));
+        g_free(directory);
+        return -1;
+    }
+    path = g_build_filename(directory, "lock", NULL);
+    g_free(directory);
+
+    fd = open(path, O_RDWR | O_CREAT, 0600);
+    if (fd < 0)
+    {
+        fprintf(stderr, "open lock %s: %s\n", path, strerror(errno));
+        g_free(path);
+        return -1;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0)
+    {
+        if (errno == EWOULDBLOCK)
+        {
+            fprintf(stderr, "another livehime-capture is already running; exiting\n");
+            close(fd);
+            g_free(path);
+            return 0;
+        }
+        fprintf(stderr, "lock %s: %s\n", path, strerror(errno));
+        close(fd);
+        g_free(path);
+        return -1;
+    }
+    g_free(path);
+    lock_fd = fd;
+    return 1;
+}
 
 static void on_signal(int signo)
 {
@@ -591,11 +636,16 @@ static int pipewire_open(struct portal *portal)
 int main(int argc, char **argv)
 {
     struct portal portal = {0};
+    int lock_status;
     (void)argc; (void)argv;
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     setvbuf(stderr, NULL, _IOLBF, 0);
+
+    lock_status = capture_lock();
+    if (lock_status <= 0)
+        return lock_status == 0 ? 0 : 1;
 
     if (capture_init() < 0)
         return 1;
@@ -615,5 +665,7 @@ int main(int argc, char **argv)
     }
     if (capture.fd >= 0)
         close(capture.fd);
+    if (lock_fd >= 0)
+        close(lock_fd);
     return 0;
 }

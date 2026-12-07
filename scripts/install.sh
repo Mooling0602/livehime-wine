@@ -9,6 +9,7 @@ fi
 
 dxvk_root=$1
 capture_root=$2
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 prefix=${WINEPREFIX:-$HOME/.wine}
 bindir=${LIVEHIME_BIN_DIR:-$HOME/.local/bin}
 system32="$prefix/drive_c/windows/system32"
@@ -23,9 +24,11 @@ else
   exit 1
 fi
 test -x "$capture_root/bin/livehime-capture" || { echo "missing $capture_root/bin/livehime-capture" >&2; exit 1; }
+test -x "$capture_root/bin/livehime-launch" || { echo "missing $capture_root/bin/livehime-launch" >&2; exit 1; }
 test -d "$system32" || { echo "not a Wine prefix: $prefix" >&2; exit 1; }
 
 install -Dm755 "$capture_root/bin/livehime-capture" "$bindir/livehime-capture"
+install -Dm755 "$capture_root/bin/livehime-launch" "$bindir/livehime-launch"
 
 backup="$system32/.livehime-backup"
 if [ ! -d "$backup" ]; then
@@ -54,7 +57,14 @@ else
   echo "warning: $wine not found; set the DllOverrides to native with winecfg" >&2
 fi
 
+if [ "${LIVEHIME_SKIP_DESKTOP:-0}" != "1" ]; then
+  "$script_dir/livehime-desktop.sh" install --launcher "$bindir/livehime-launch" --prefix "$prefix"
+else
+  echo "skipped desktop entry rewrite (LIVEHIME_SKIP_DESKTOP=1)" >&2
+fi
+
 echo "installed helper: $bindir/livehime-capture"
+echo "installed launcher: $bindir/livehime-launch"
 echo "installed DXVK into: $prefix"
 echo "backup: $backup"
-echo "start the helper before Livehime: livehime-capture"
+echo "start Livehime from the application menu; the launcher starts the helper on demand"

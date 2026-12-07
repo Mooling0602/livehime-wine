@@ -69,8 +69,8 @@ nix build -f default.nix livehime-capture --out-link result-capture
 nix build -f default.nix dxvk-livehime --out-link result-dxvk
 ```
 
-两个结果分别在 `result-capture/bin/livehime-capture` 和
-`result-dxvk/bin/dxgi.dll`。
+`result-capture/bin/` 下有 `livehime-capture` 和 `livehime-launch`；
+`result-dxvk/bin/dxgi.dll` 是 DXVK 输出。
 
 ## 安装
 
@@ -87,15 +87,28 @@ DXVK 的 DLL 安装到当前 `WINEPREFIX`，并清理旧方案遗留的 shim。�
 把原有 DLL 备份到 `system32/.livehime-backup`。恢复请用
 `scripts/uninstall.sh`，见非 NixOS 指南。
 
+脚本还会安装 `livehime-launch`，并**原地修改** Wine 生成的 Livehime 桌面
+入口：入口名称会变成「哔哩哔哩直播姬（Wine 修复版）」，`Exec` 前面加上
+`livehime-launch`。不会新增第二个应用入口；原文件备份为
+`*.desktop.livehime-original`，卸载时恢复。若当时还没有 Wine 桌面入口，
+脚本会提示，启动一次 Livehime 后再运行安装即可。
+
 ## 运行
 
-先启动 helper（保持运行）：
+从应用菜单打开「哔哩哔哩直播姬（Wine 修复版）」。`livehime-launch` 会先
+启动 helper，再执行原来的 Wine 命令；helper 已在运行时不会重复启动。
+helper 的日志在 `~/.local/state/livehime-capture/helper.log`，portal 选择
+屏幕的对话框会由 helper 弹出。捕获分辨率变化时重启 helper 和 Livehime。
+
+也可以继续手动启动 helper（例如排查问题时）：
 
 ```bash
 livehime-capture
 ```
 
-再启动 Livehime。捕获分辨率变化时重启 helper 和 Livehime。
+然后直接用原菜单入口或命令行启动 Livehime；launcher 会检测到已有实例。
+设置 `LIVEHIME_CAPTURE_BIN` 可以覆盖 helper 路径，
+`LIVEHIME_CAPTURE_LOG` 可以覆盖日志路径。
 
 默认输出 raw BGRA。`LIVEHIME_CAPTURE_SRGB=1` 可让 helper 预编码 sRGB，
 但直播链路通常应保持默认的 raw 模式，否则可能出现发白。
@@ -110,7 +123,7 @@ livehime-capture
 ## 目录
 
 - `src/capture/`：PipeWire helper
-- `src/runtime/`：Livehime 预览窗口处理脚本
+- `src/runtime/`：自动拉起 helper 的 launcher 与预览窗口处理脚本
 - `patches/dxvk/`：DXVK 直连 duplication 与预览 gamma 补丁
 - `nix/`、`default.nix`、`flake.nix`：构建描述
 - `Makefile`、`scripts/build-dxvk.sh`：非 NixOS 构建入口

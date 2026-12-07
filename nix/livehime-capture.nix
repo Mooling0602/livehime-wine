@@ -4,14 +4,14 @@ pkgs.stdenv.mkDerivation {
   pname = "livehime-capture";
   version = "0.1.0";
 
-  src = ../src/capture;
+  src = ../src;
 
   nativeBuildInputs = [ pkgs.pkg-config ];
   buildInputs = [ pkgs.pipewire pkgs.pipewire.dev pkgs.glib ];
 
   buildPhase = ''
     runHook preBuild
-    gcc -O2 -Wall -Wextra -o livehime-capture livehime-capture.c \
+    gcc -O2 -Wall -Wextra -o livehime-capture capture/livehime-capture.c \
       $(pkg-config --cflags --libs gio-2.0 libpipewire-0.3) -lm
     runHook postBuild
   '';
@@ -19,6 +19,7 @@ pkgs.stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     install -Dm755 livehime-capture $out/bin/livehime-capture
+    install -Dm755 runtime/livehime-launch $out/bin/livehime-launch
     runHook postInstall
   '';
 
