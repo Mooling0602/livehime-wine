@@ -9,17 +9,19 @@
 
 ## 原理
 
-```text
-PipeWire portal
-      |
-      v
-livehime-capture (host helper)          Wine / Livehime
-      |                                      |
-      +-- /dev/shm/livehime-capture.bin <--- DXVK dxgi.dll
-                (BGRA frame + seq)            |
-                                              v
-                                  IDXGIOutputDuplication
-                                  (OBS / Livehime capture)
+```mermaid
+flowchart LR
+  subgraph Host["Linux host"]
+    PW["PipeWire portal"] --> HC["livehime-capture"]
+    HC --> SHM[("/dev/shm/livehime-capture.bin<br/>BGRA frame + sequence")]
+  end
+
+  subgraph Wine["Wine / Livehime"]
+    DXGI["DXVK dxgi.dll"] --> DUP["IDXGIOutputDuplication"]
+    DUP --> CAP["OBS / Livehime capture"]
+  end
+
+  SHM -->|mmap| DXGI
 ```
 
 1. helper 从 PipeWire 取一帧 BGRA 画面，写入共享内存；
