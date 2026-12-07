@@ -162,7 +162,7 @@ wineboot -u
 - 清理旧方案的 `lhd.dll`；
 - 通过 `wine reg add` 设置 native DLL override；
 - 原地修改 Wine 生成的 Livehime 桌面入口，把名称改为
-  「哔哩哔哩直播姬（Wine 修复版）」，并在 `Exec` 前加入
+  「哔哩哔哩直播姬（PipeWire 显示器捕获）」，并在 `Exec` 前加入
   `livehime-launch`。原入口备份为 `*.desktop.livehime-original`，卸载时
   恢复；不会新增第二个菜单项。
 
@@ -187,7 +187,7 @@ wine reg query 'HKCU\Software\Wine\DllOverrides' /v dxgi
 
 ## 6. 运行
 
-从应用菜单打开「哔哩哔哩直播姬（Wine 修复版）」。launcher 会启动 helper，
+从应用菜单打开「哔哩哔哩直播姬（PipeWire 显示器捕获）」。launcher 会启动 helper，
 portal 随后要求选择共享屏幕；选择 Livehime 所在显示器，Livehime 会同时
 启动。helper 已在运行时，launcher 不会重复启动它。
 

@@ -83,8 +83,11 @@ desktop_quote() {
 fix_name() {
     local value=$1
     case "$value" in
-        *'（Wine 修复版）') printf '%s' "$value" ;;
-        *) printf '%s（Wine 修复版）' "$value" ;;
+        *'（PipeWire 显示器捕获）') printf '%s' "$value" ;;
+        *'（Wine 修复版）')
+            printf '%s（PipeWire 显示器捕获）' "${value%'（Wine 修复版）'}"
+            ;;
+        *) printf '%s（PipeWire 显示器捕获）' "$value" ;;
     esac
 }
 
@@ -123,20 +126,20 @@ fi
 if [ "$action" = "install" ]; then
     launcher_field=$(desktop_quote "$launcher")
     for file in "${entries[@]}"; do
-        if grep -q '^X-Livehime-Wine-Fix=1$' "$file"; then
-            echo "already patched: $file"
-            continue
-        fi
-
         grep -q '^\[Desktop Entry\]$' "$file" || {
             echo "not a desktop entry, skipping: $file" >&2
             continue
         }
 
+        was_patched=0
+        if grep -q '^X-Livehime-Wine-Fix=1$' "$file"; then
+            was_patched=1
+        fi
+
         backup="$file.livehime-original"
         # Refresh the backup if Wine regenerated the entry after a previous
         # install; the entry itself is the current original in that case.
-        if [ ! -e "$backup" ] || ! cmp -s "$file" "$backup"; then
+        if [ "$was_patched" -eq 0 ] && { [ ! -e "$backup" ] || ! cmp -s "$file" "$backup"; }; then
             cp -a "$file" "$backup"
         fi
 
@@ -156,7 +159,12 @@ if [ "$action" = "install" ]; then
                         saw_comment=1
                         ;;
                     Exec=*)
-                        printf 'Exec=%s %s\n' "$launcher_field" "${line#Exec=}"
+                        rest=${line#Exec=}
+                        if [[ $rest == "$launcher_field "* || $rest == "$launcher_field" ]]; then
+                            printf '%s\n' "$line"
+                        else
+                            printf 'Exec=%s %s\n' "$launcher_field" "$rest"
+                        fi
                         ;;
                     X-Livehime-Wine-Fix=1)
                         printf '%s\n' "$line"
@@ -184,7 +192,11 @@ if [ "$action" = "install" ]; then
         fi
         chmod --reference="$file" "$tmp" 2>/dev/null || chmod 644 "$tmp"
         mv "$tmp" "$file"
-        echo "patched: $file"
+        if [ "$was_patched" -eq 1 ]; then
+            echo "updated: $file"
+        else
+            echo "patched: $file"
+        fi
         echo "  label: $(grep '^Name=' "$file" | head -n 1 | cut -d= -f2-)"
     done
 else
