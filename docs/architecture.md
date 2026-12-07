@@ -9,9 +9,10 @@
 `$XDG_STATE_HOME/livehime-capture/helper.log`，再用 `exec` 运行原来的 Wine
 命令。helper 使用 `$XDG_RUNTIME_DIR/livehime-capture/lock` 的 `flock` 保证
 单实例；launcher 重复启动 helper 时，第二个实例会立即退出，不会清空共享
-内存。安装脚本原地改写 Wine 生成的 `.desktop`：名称追加「（PipeWire 显示器捕获）」，
-`Exec` 前插入 launcher；这样菜单中仍然只有一个入口，原文件备份后可在卸载时
-恢复。
+内存。安装脚本不改动 Wine 生成的原始 `.desktop`，而是根据它新建一个
+`livehime-pipewire.desktop`，名称为「哔哩哔哩直播姬（PipeWire 显示器捕获）」；
+`Exec` 前插入 launcher。这样原入口和新入口都可以从菜单打开，用户按名称区分，
+卸载时只删除新建的入口。
 
 ### livehime-capture
 

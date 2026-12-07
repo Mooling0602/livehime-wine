@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
-# Rewrite the existing Wine-generated Livehime launcher in place so there is
-# still only one application-menu entry.  The original file is kept next to it
-# as <entry>.livehime-original and restored by "uninstall".
+# Keep Wine's original Livehime entry untouched and manage a separate
+# "PipeWire 显示器捕获" entry in the application menu.
+#
+# The generated entry is a copy of the Wine entry with a launcher in front of
+# Exec.  It is the only file this script creates; the original Wine entry is
+# never renamed or overwritten.
 set -euo pipefail
+
+LABEL='（PipeWire 显示器捕获）'
+MARKER='X-Livehime-Wine-Fix=1'
+GENERATED_NAME='livehime-pipewire.desktop'
 
 usage() {
     cat >&2 <<'EOF'
@@ -63,10 +70,13 @@ case "$action" in
         ;;
 esac
 
-[ -d "$applications" ] || {
+if [ ! -d "$applications" ]; then
     echo "no application directory; nothing to do: $applications"
     exit 0
-}
+fi
+
+generated="$applications/$GENERATED_NAME"
+changed=0
 
 desktop_quote() {
     local value=$1
@@ -83,11 +93,8 @@ desktop_quote() {
 fix_name() {
     local value=$1
     case "$value" in
-        *'（PipeWire 显示器捕获）') printf '%s' "$value" ;;
-        *'（Wine 修复版）')
-            printf '%s（PipeWire 显示器捕获）' "${value%'（Wine 修复版）'}"
-            ;;
-        *) printf '%s（PipeWire 显示器捕获）' "$value" ;;
+        *"$LABEL") printf '%s' "$value" ;;
+        *) printf '%s%s' "$value" "$LABEL" ;;
     esac
 }
 
@@ -107,113 +114,123 @@ entry_prefix() {
     printf '%s' "$value"
 }
 
-entries=()
+originals=()
 while IFS= read -r -d '' file; do
+    [ "$file" = "$generated" ] && continue
     grep -q '^StartupWMClass=livehime\.exe$' "$file" || continue
     grep -q '^Exec=.*wine' "$file" || continue
     if [ -n "$prefix" ]; then
         actual_prefix=$(entry_prefix "$file") || continue
         [ "$actual_prefix" = "$prefix" ] || continue
     fi
-    entries+=("$file")
+    originals+=("$file")
 done < <(find "$applications" -type f -name '*.desktop' -print0 2>/dev/null | sort -z)
 
-if [ "${#entries[@]}" -eq 0 ]; then
-    echo "no Livehime Wine desktop entry found under $applications"
-    exit 0
-fi
-
 if [ "$action" = "install" ]; then
+    template=
+    for file in "${originals[@]}"; do
+        template=$file
+        break
+    done
+
+    if [ -z "$template" ]; then
+        echo "no original Livehime Wine entry found under $applications" >&2
+        echo "start Livehime once so Wine creates its menu entry, then rerun install" >&2
+        exit 0
+    fi
+
     launcher_field=$(desktop_quote "$launcher")
-    for file in "${entries[@]}"; do
-        grep -q '^\[Desktop Entry\]$' "$file" || {
-            echo "not a desktop entry, skipping: $file" >&2
-            continue
-        }
+    tmp=$(mktemp "$generated.XXXXXX")
+    saw_name=0
+    saw_exec=0
+    saw_comment=0
 
-        was_patched=0
-        if grep -q '^X-Livehime-Wine-Fix=1$' "$file"; then
-            was_patched=1
-        fi
-
-        backup="$file.livehime-original"
-        # Refresh the backup if Wine regenerated the entry after a previous
-        # install; the entry itself is the current original in that case.
-        if [ "$was_patched" -eq 0 ] && { [ ! -e "$backup" ] || ! cmp -s "$file" "$backup"; }; then
-            cp -a "$file" "$backup"
-        fi
-
-        tmp=$(mktemp "${file}.XXXXXX")
-        if ! {
-            saw_comment=0
-            saw_marker=0
-            while IFS= read -r line || [ -n "$line" ]; do
-                case "$line" in
-                    Name=*|Name\[*\]=*)
-                        key=${line%%=*}
-                        value=${line#*=}
-                        printf '%s=%s\n' "$key" "$(fix_name "$value")"
-                        ;;
-                    Comment=*|Comment\[*\]=*)
-                        printf 'Comment=通过 PipeWire 捕获屏幕，并自动启动 livehime-capture\n'
+    if ! {
+        printf '[Desktop Entry]\n'
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+                '[Desktop Entry]')
+                    ;;
+                Name=*|Name\[*\]=*)
+                    key=${line%%=*}
+                    value=${line#*=}
+                    printf '%s=%s\n' "$key" "$(fix_name "$value")"
+                    saw_name=1
+                    ;;
+                Comment=*|Comment\[*\]=*)
+                    if [ "$saw_comment" -eq 0 ]; then
+                        printf 'Comment=通过 PipeWire 显示器捕获运行；启动时自动启动 livehime-capture\n'
                         saw_comment=1
-                        ;;
-                    Exec=*)
-                        rest=${line#Exec=}
-                        if [[ $rest == "$launcher_field "* || $rest == "$launcher_field" ]]; then
+                    fi
+                    ;;
+                Exec=*)
+                    rest=${line#Exec=}
+                    case "$rest" in
+                        "$launcher_field "*|"$launcher_field")
                             printf '%s\n' "$line"
-                        else
+                            ;;
+                        *)
                             printf 'Exec=%s %s\n' "$launcher_field" "$rest"
-                        fi
-                        ;;
-                    X-Livehime-Wine-Fix=1)
-                        printf '%s\n' "$line"
-                        saw_marker=1
-                        ;;
-                    *)
-                        printf '%s\n' "$line"
-                        ;;
-                esac
-            done < "$file"
-            if [ "$saw_comment" -eq 0 ]; then
-                printf 'Comment=通过 PipeWire 捕获屏幕，并自动启动 livehime-capture\n'
-            fi
-            if [ "$saw_marker" -eq 0 ]; then
-                printf 'X-Livehime-Wine-Fix=1\n'
-            fi
-        } > "$tmp"; then
-            rm -f "$tmp"
-            echo "failed to rewrite: $file" >&2
-            exit 1
+                            ;;
+                    esac
+                    saw_exec=1
+                    ;;
+                NoDisplay=*|Hidden=*)
+                    ;;
+                X-Livehime-Wine-Fix=*|X-Livehime-Original=*)
+                    ;;
+                *)
+                    printf '%s\n' "$line"
+                    ;;
+            esac
+        done < "$template"
+        if [ "$saw_name" -eq 0 ]; then
+            printf 'Name=哔哩哔哩直播姬%s\n' "$LABEL"
         fi
+        if [ "$saw_comment" -eq 0 ]; then
+            printf 'Comment=通过 PipeWire 显示器捕获运行；启动时自动启动 livehime-capture\n'
+        fi
+        printf '%s\n' "$MARKER"
+        printf 'X-Livehime-Original=%s\n' "$template"
+    } > "$tmp"; then
+        rm -f "$tmp"
+        echo "failed to generate: $generated" >&2
+        exit 1
+    fi
 
-        if command -v desktop-file-validate >/dev/null 2>&1; then
-            desktop-file-validate "$tmp"
-        fi
-        chmod --reference="$file" "$tmp" 2>/dev/null || chmod 644 "$tmp"
-        mv "$tmp" "$file"
-        if [ "$was_patched" -eq 1 ]; then
-            echo "updated: $file"
-        else
-            echo "patched: $file"
-        fi
-        echo "  label: $(grep '^Name=' "$file" | head -n 1 | cut -d= -f2-)"
-    done
+    if [ "$saw_exec" -eq 0 ]; then
+        rm -f "$tmp"
+        echo "original entry has no Exec line: $template" >&2
+        exit 1
+    fi
+    if command -v desktop-file-validate >/dev/null 2>&1; then
+        desktop-file-validate "$tmp"
+    fi
+
+    if [ -f "$generated" ] && cmp -s "$tmp" "$generated"; then
+        rm -f "$tmp"
+        echo "unchanged: $generated"
+    else
+        chmod 644 "$tmp"
+        mv "$tmp" "$generated"
+        echo "generated: $generated"
+        echo "  label: $(grep '^Name=' "$generated" | head -n 1 | cut -d= -f2-)"
+        changed=1
+    fi
 else
-    for file in "${entries[@]}"; do
-        backup="$file.livehime-original"
-        if grep -q '^X-Livehime-Wine-Fix=1$' "$file" && [ -f "$backup" ]; then
-            mv "$backup" "$file"
-            echo "restored: $file"
-        elif [ -f "$backup" ]; then
-            echo "warning: entry is not marked by livehime-desktop.sh; leaving it alone" >&2
-            echo "warning: backup kept at $backup" >&2
-        elif grep -q '^X-Livehime-Wine-Fix=1$' "$file"; then
-            echo "warning: no backup to restore for $file" >&2
+    if [ -f "$generated" ]; then
+        if grep -q "^$MARKER$" "$generated"; then
+            rm -f "$generated"
+            echo "removed generated entry: $generated"
+            changed=1
+        else
+            echo "warning: $generated is not managed by livehime-desktop.sh; leaving it alone" >&2
         fi
-    done
+    else
+        echo "nothing to remove: $generated"
+    fi
 fi
 
-if command -v update-desktop-database >/dev/null 2>&1; then
+if [ "$changed" -eq 1 ] && command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$applications" >/dev/null 2>&1 || true
 fi

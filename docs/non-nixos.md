@@ -161,13 +161,16 @@ wineboot -u
 - 首次安装时把原有 DLL 备份到 `system32/.livehime-backup`；
 - 清理旧方案的 `lhd.dll`；
 - 通过 `wine reg add` 设置 native DLL override；
-- 原地修改 Wine 生成的 Livehime 桌面入口，把名称改为
-  「哔哩哔哩直播姬（PipeWire 显示器捕获）」，并在 `Exec` 前加入
-  `livehime-launch`。原入口备份为 `*.desktop.livehime-original`，卸载时
-  恢复；不会新增第二个菜单项。
+- 根据 Wine 生成的 Livehime 桌面入口新建一个独立的
+  「哔哩哔哩直播姬（PipeWire 显示器捕获）」入口，并在其 `Exec` 前加入
+  `livehime-launch`。原「哔哩哔哩直播姬」入口保持不变，两个入口按名称
+  区分；卸载只删除新建的入口。
+
+安装器和卸载器都可以重复执行；重复安装不会重复备份或生成入口，重复卸载
+只删除已经存在的文件，原 Wine 入口始终不被改写。
 
 如果安装时还没有 Wine 桌面入口，脚本会提示，先启动一次 Livehime 生成入口，
-再重新运行安装脚本即可。只想安装文件和 DXVK、不修改菜单时可以设置
+再重新运行安装脚本即可。只想安装文件和 DXVK、不生成新入口时可以设置
 `LIVEHIME_SKIP_DESKTOP=1`。
 
 如果 `~/.local/bin` 不在 `PATH`，可以改用：
@@ -190,6 +193,7 @@ wine reg query 'HKCU\Software\Wine\DllOverrides' /v dxgi
 从应用菜单打开「哔哩哔哩直播姬（PipeWire 显示器捕获）」。launcher 会启动 helper，
 portal 随后要求选择共享屏幕；选择 Livehime 所在显示器，Livehime 会同时
 启动。helper 已在运行时，launcher 不会重复启动它。
+原「哔哩哔哩直播姬」入口保持可用，适合先手动启动 helper 再打开。
 
 helper 日志默认写到 `~/.local/state/livehime-capture/helper.log`。捕获分辨率
 变化后，重启 helper 和 Livehime。也可以继续手动启动 helper：
@@ -270,7 +274,8 @@ export WINEPREFIX="$HOME/.wine-livehime"
 ```
 
 脚本会恢复 `.livehime-backup` 中的原 DLL、删除 native overrides 和 helper。
-同时恢复安装时改写的 Livehime 桌面入口，并删除 `livehime-launch`。
+同时删除安装器新建的「（PipeWire 显示器捕获）」入口和 `livehime-launch`；
+Wine 生成的原始「哔哩哔哩直播姬」入口不会被改动。
 如果没有备份目录，它不会删除现有 DLL，只移除 helper；此时请手动恢复
 prefix，或运行 `wineboot -u` 后重新建立 prefix。
 

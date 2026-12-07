@@ -27,8 +27,18 @@ test -x "$capture_root/bin/livehime-capture" || { echo "missing $capture_root/bi
 test -x "$capture_root/bin/livehime-launch" || { echo "missing $capture_root/bin/livehime-launch" >&2; exit 1; }
 test -d "$system32" || { echo "not a Wine prefix: $prefix" >&2; exit 1; }
 
-install -Dm755 "$capture_root/bin/livehime-capture" "$bindir/livehime-capture"
-install -Dm755 "$capture_root/bin/livehime-launch" "$bindir/livehime-launch"
+install_if_changed() {
+  local src=$1 dest=$2 mode=$3
+  if [ -f "$dest" ] && cmp -s "$src" "$dest"; then
+    if [ "$mode" != 755 ] || [ -x "$dest" ]; then
+      return 0
+    fi
+  fi
+  install -Dm"$mode" "$src" "$dest"
+}
+
+install_if_changed "$capture_root/bin/livehime-capture" "$bindir/livehime-capture" 755
+install_if_changed "$capture_root/bin/livehime-launch" "$bindir/livehime-launch" 755
 
 backup="$system32/.livehime-backup"
 if [ ! -d "$backup" ]; then
@@ -42,7 +52,7 @@ done
 
 for dll in dxgi.dll d3d11.dll d3d10core.dll d3d9.dll; do
   if [ -f "$dxvk_bin/$dll" ]; then
-    install -Dm644 "$dxvk_bin/$dll" "$system32/$dll"
+    install_if_changed "$dxvk_bin/$dll" "$system32/$dll" 644
   fi
 done
 
@@ -60,11 +70,11 @@ fi
 if [ "${LIVEHIME_SKIP_DESKTOP:-0}" != "1" ]; then
   "$script_dir/livehime-desktop.sh" install --launcher "$bindir/livehime-launch" --prefix "$prefix"
 else
-  echo "skipped desktop entry rewrite (LIVEHIME_SKIP_DESKTOP=1)" >&2
+  echo "skipped desktop entry generation (LIVEHIME_SKIP_DESKTOP=1)" >&2
 fi
 
 echo "installed helper: $bindir/livehime-capture"
 echo "installed launcher: $bindir/livehime-launch"
 echo "installed DXVK into: $prefix"
 echo "backup: $backup"
-echo "start Livehime from the application menu; the launcher starts the helper on demand"
+echo "start '哔哩哔哩直播姬（PipeWire 显示器捕获）' from the menu; the launcher starts the helper"

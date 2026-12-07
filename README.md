@@ -87,11 +87,14 @@ DXVK 的 DLL 安装到当前 `WINEPREFIX`，并清理旧方案遗留的 shim。�
 把原有 DLL 备份到 `system32/.livehime-backup`。恢复请用
 `scripts/uninstall.sh`，见非 NixOS 指南。
 
-脚本还会安装 `livehime-launch`，并**原地修改** Wine 生成的 Livehime 桌面
-入口：入口名称会变成「哔哩哔哩直播姬（PipeWire 显示器捕获）」，`Exec` 前面加上
-`livehime-launch`。不会新增第二个应用入口；原文件备份为
-`*.desktop.livehime-original`，卸载时恢复。若当时还没有 Wine 桌面入口，
-脚本会提示，启动一次 Livehime 后再运行安装即可。
+脚本还会安装 `livehime-launch`，并根据 Wine 生成的 Livehime 入口新建一个
+独立的「哔哩哔哩直播姬（PipeWire 显示器捕获）」入口，`Exec` 前加
+`livehime-launch`。原「哔哩哔哩直播姬」入口保持不变；两个入口按名称区分，
+卸载只移除新建的入口。若当时还没有 Wine 桌面入口，脚本会提示，启动一次
+Livehime 后再运行安装即可。
+
+安装器和卸载器都可以重复执行：重复安装不会重复备份或生成入口，重复卸载
+只删除已经存在的文件；原 Wine 入口始终不被改写。
 
 ## 运行
 
@@ -99,6 +102,7 @@ DXVK 的 DLL 安装到当前 `WINEPREFIX`，并清理旧方案遗留的 shim。�
 启动 helper，再执行原来的 Wine 命令；helper 已在运行时不会重复启动。
 helper 的日志在 `~/.local/state/livehime-capture/helper.log`，portal 选择
 屏幕的对话框会由 helper 弹出。捕获分辨率变化时重启 helper 和 Livehime。
+原「哔哩哔哩直播姬」入口仍然保留，适合手动启动 helper 后使用。
 
 也可以继续手动启动 helper（例如排查问题时）：
 
