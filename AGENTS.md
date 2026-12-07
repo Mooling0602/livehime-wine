@@ -5,7 +5,7 @@
 ## 仓库边界
 
 - 不提交 Wine、DXVK 或其他上游项目的完整源码。
-- 上游代码只通过 `patches/` 中的补丁或 Nix 固定源引用。
+- 上游代码只通过 `patches/` 中的补丁、Nix 固定源或构建脚本临时拉取引用。
 - 不提交构建产物、`result-*`、本地 prefix、日志或截图。
 - 新增自有代码优先放在 `src/`；补丁放在 `patches/dxvk/`。
 
@@ -16,10 +16,23 @@ nix build -f default.nix livehime-capture --out-link result-capture
 nix build -f default.nix dxvk-livehime --out-link result-dxvk
 ```
 
+非 NixOS 路径使用：
+
+```bash
+make -j"$(nproc)"
+./scripts/build-dxvk.sh
+LIVEHIME_BIN_DIR="$HOME/.local/bin" ./scripts/install.sh build/dxvk build/capture
+```
+
+`scripts/build-dxvk.sh` 固定 DXVK 3.1.1 的 release commit
+`b1a1c99ab52b687cf950d62c88bc2fa316b41663`，并与 Nix 使用同一组
+`patches/dxvk/` 补丁。更新 DXVK 时必须同步脚本、Nix 固定源和补丁。
+
 - 修改 helper 后至少重新构建 `livehime-capture`。
 - 修改 DXVK 补丁后至少验证补丁可应用到 nixpkgs 的 DXVK 源。
 - DXGI duplication 改动应运行 `tests/dxgi-obs-test.exe`，确认有成功帧且 `fail=0`。
 - 预览 gamma 或捕获颜色改动需要人工确认预览和直播画面。
+- 修改 shell 脚本后运行 `bash -n scripts/*.sh`；提交前确认脚本保持可执行。
 
 ## 提交信息
 

@@ -4,8 +4,12 @@
 同时保留它的预览和直播编码链路。
 
 这个仓库只包含自己的 helper、DXVK 补丁和构建/安装描述，不携带 Wine、DXVK
-或其他上游项目的完整源码。DXVK 源码由 nixpkgs 提供，仓库只应用
-`patches/dxvk/` 下的补丁。
+或其他上游项目的完整源码。DXVK 源码由 nixpkgs 或构建脚本从上游固定 tag
+临时提供，仓库只应用 `patches/dxvk/` 下的补丁。
+
+没有 Nix 的 Arch、Debian/Ubuntu、Fedora 等发行版请直接看
+[非 NixOS 使用指南](docs/non-nixos.md)。Nix 仍然可用，两条路径输出相同的
+目录布局。
 
 ## 原理
 
@@ -34,11 +38,22 @@ flowchart LR
 ## 依赖
 
 - Linux + PipeWire
-- Wine 11（stock wine-wow64 即可，不需要自编译 Wine）
+- Wine 10 或更新（Wine 11 已验证；stock wine-wow64 即可，不需要自编译 Wine）
 - DXVK 3.1.1（通过本仓库补丁构建）
-- Nix（推荐）或手动安装的 mingw-w64 / meson / ninja
+- 64 位 Livehime
+- Nix（可选）或发行版提供的 mingw-w64 / meson / ninja / glslang
 
 ## 构建
+
+不使用 Nix：
+
+```bash
+make -j"$(nproc)"
+./scripts/build-dxvk.sh
+```
+
+结果分别在 `build/capture/bin/livehime-capture` 和 `build/dxvk/bin/`。
+依赖和发行版命令见 [docs/non-nixos.md](docs/non-nixos.md)。
 
 使用 flake：
 
@@ -60,11 +75,17 @@ nix build -f default.nix dxvk-livehime --out-link result-dxvk
 ## 安装
 
 ```bash
+# 非 NixOS
+./scripts/install.sh build/dxvk build/capture
+
+# Nix
 ./scripts/install.sh result-dxvk result-capture
 ```
 
-脚本会把 helper 安装到 `~/.local/bin`，把 DXVK 的 DLL 安装到当前
-`WINEPREFIX`，并清理旧方案遗留的 shim。安装前建议备份已有的 `dxgi.dll`。
+脚本会把 helper 安装到 `~/.local/bin`（可用 `LIVEHIME_BIN_DIR` 覆盖），把
+DXVK 的 DLL 安装到当前 `WINEPREFIX`，并清理旧方案遗留的 shim。安装前会
+把原有 DLL 备份到 `system32/.livehime-backup`。恢复请用
+`scripts/uninstall.sh`，见非 NixOS 指南。
 
 ## 运行
 
@@ -92,8 +113,11 @@ livehime-capture
 - `src/runtime/`：Livehime 预览窗口处理脚本
 - `patches/dxvk/`：DXVK 直连 duplication 与预览 gamma 补丁
 - `nix/`、`default.nix`、`flake.nix`：构建描述
+- `Makefile`、`scripts/build-dxvk.sh`：非 NixOS 构建入口
+- `scripts/install.sh`、`scripts/uninstall.sh`：安装与恢复
 - `tests/`：DXGI/捕获测试程序
 - `docs/architecture.md`：共享内存协议和实现细节
+- `docs/non-nixos.md`：非 NixOS 发行版使用指南
 
 ## 已知限制
 
@@ -101,6 +125,7 @@ livehime-capture
 - `GetFramePointerShape` / `MapDesktopSurface` 未实现，返回空或 unsupported。
 - 预览 gamma 条件是 Livehime 当前窗口尺寸的临时兼容处理。
 - helper 退出后，DXVK 的 duplication 会返回 `DXGI_ERROR_WAIT_TIMEOUT`。
+- 非 NixOS 构建脚本只生成 64 位 DXVK，不支持 32 位 Livehime。
 
 ## 许可证
 

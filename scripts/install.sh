@@ -1,47 +1,60 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -lt 2 ]; then
+if [ "$#" -ne 2 ]; then
   echo "usage: $0 <dxvk-result-dir> <capture-result-dir>" >&2
-  echo "example: $0 result-dxvk result-capture" >&2
+  echo "example: $0 build/dxvk build/capture" >&2
   exit 2
 fi
 
 dxvk_root=$1
 capture_root=$2
 prefix=${WINEPREFIX:-$HOME/.wine}
+bindir=${LIVEHIME_BIN_DIR:-$HOME/.local/bin}
 system32="$prefix/drive_c/windows/system32"
+wine=${WINE_BIN:-wine}
 
-test -f "$dxvk_root/bin/dxgi.dll" || { echo "missing $dxvk_root/bin/dxgi.dll" >&2; exit 1; }
-test -x "$capture_root/bin/livehime-capture" || { echo "missing capture helper" >&2; exit 1; }
+if [ -f "$dxvk_root/bin/dxgi.dll" ]; then
+  dxvk_bin=$dxvk_root/bin
+elif [ -f "$dxvk_root/x64/dxgi.dll" ]; then
+  dxvk_bin=$dxvk_root/x64
+else
+  echo "missing $dxvk_root/bin/dxgi.dll or $dxvk_root/x64/dxgi.dll" >&2
+  exit 1
+fi
+test -x "$capture_root/bin/livehime-capture" || { echo "missing $capture_root/bin/livehime-capture" >&2; exit 1; }
 test -d "$system32" || { echo "not a Wine prefix: $prefix" >&2; exit 1; }
 
-install -Dm755 "$capture_root/bin/livehime-capture" "$HOME/.local/bin/livehime-capture"
+install -Dm755 "$capture_root/bin/livehime-capture" "$bindir/livehime-capture"
 
 backup="$system32/.livehime-backup"
 if [ ! -d "$backup" ]; then
   mkdir -p "$backup"
-  for dll in dxgi.dll d3d11.dll d3d10core.dll d3d9.dll; do
-    [ -f "$system32/$dll" ] && cp -a "$system32/$dll" "$backup/$dll"
-  done
 fi
+for dll in dxgi.dll d3d11.dll d3d10core.dll d3d9.dll; do
+  if [ -f "$system32/$dll" ] && [ ! -f "$backup/$dll" ]; then
+    cp -a "$system32/$dll" "$backup/$dll"
+  fi
+done
 
 for dll in dxgi.dll d3d11.dll d3d10core.dll d3d9.dll; do
-  if [ -f "$dxvk_root/bin/$dll" ]; then
-    install -Dm644 "$dxvk_root/bin/$dll" "$system32/$dll"
+  if [ -f "$dxvk_bin/$dll" ]; then
+    install -Dm644 "$dxvk_bin/$dll" "$system32/$dll"
   fi
 done
 
 # The direct-DXVK implementation no longer loads the old Wine shim.
 rm -f "$system32/lhd.dll" "$prefix/drive_c/windows/syswow64/lhd.dll"
 
-if command -v wine >/dev/null 2>&1; then
+if command -v "$wine" >/dev/null 2>&1; then
   for dll in dxgi d3d11 d3d10core d3d9; do
-    wine reg add 'HKCU\Software\Wine\DllOverrides' /v "$dll" /d native /f >/dev/null 2>&1 || true
+    WINEPREFIX="$prefix" "$wine" reg add 'HKCU\Software\Wine\DllOverrides' /v "$dll" /d native /f >/dev/null 2>&1 || true
   done
+else
+  echo "warning: $wine not found; set the DllOverrides to native with winecfg" >&2
 fi
 
-echo "installed helper: $HOME/.local/bin/livehime-capture"
+echo "installed helper: $bindir/livehime-capture"
 echo "installed DXVK into: $prefix"
 echo "backup: $backup"
 echo "start the helper before Livehime: livehime-capture"
