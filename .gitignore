@@ -1,0 +1,14 @@
+result
+result-*
+build/
+.direnv/
+*.o
+*.obj
+*.exe
+
+# Local upstream checkouts used while developing patches.  They are not part
+# of the repository; nixpkgs supplies the pinned source instead.
+dxvk-3.1.1/
+dxvk-3.1.1-full/
+wine-11.0/
+legacy/

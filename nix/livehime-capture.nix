@@ -1,0 +1,31 @@
+{ pkgs ? import <nixpkgs> { } }:
+
+pkgs.stdenv.mkDerivation {
+  pname = "livehime-capture";
+  version = "0.1.0";
+
+  src = ../src/capture;
+
+  nativeBuildInputs = [ pkgs.pkg-config ];
+  buildInputs = [ pkgs.pipewire pkgs.pipewire.dev pkgs.glib ];
+
+  buildPhase = ''
+    runHook preBuild
+    gcc -O2 -Wall -Wextra -o livehime-capture livehime-capture.c \
+      $(pkg-config --cflags --libs gio-2.0 libpipewire-0.3) -lm
+    runHook postBuild
+  '';
+
+  installPhase = ''
+    runHook preInstall
+    install -Dm755 livehime-capture $out/bin/livehime-capture
+    runHook postInstall
+  '';
+
+  meta = with pkgs.lib; {
+    description = "PipeWire capture helper for Livehime under Wine";
+    license = licenses.mit;
+    platforms = platforms.linux;
+    mainProgram = "livehime-capture";
+  };
+}

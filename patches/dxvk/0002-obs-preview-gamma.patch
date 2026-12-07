@@ -1,0 +1,51 @@
+diff --git a/src/dxgi/dxgi_swapchain.cpp b/src/dxgi/dxgi_swapchain.cpp
+index 71e69f9..c7bdb9e 100644
+--- a/src/dxgi/dxgi_swapchain.cpp
++++ b/src/dxgi/dxgi_swapchain.cpp
+@@ -3,10 +3,37 @@
+ #include "dxgi_swapchain.h"
+ 
+ #include "../util/util_misc.h"
++#include "../util/util_env.h"
+ 
+ #include <d3d12.h>
++#include <cmath>
+ 
+ namespace dxvk {
++
++  static void applyLivehimePreviewGamma(
++          IDXGIVkSwapChain*         presenter,
++          UINT                      width,
++          UINT                      height) {
++    std::string exeName = env::getExeName();
++    bool isLivehime = exeName.find("livehime.exe") != std::string::npos;
++    if (!isLivehime || width != 1452u || height != 886u)
++      return;
++
++    // Livehime's OBS preview renders through an sRGB framebuffer.  Under
++    // DXVK the final sRGB encode is missing, so compensate only on the
++    // preview swap chain.  Encoder and capture textures stay untouched.
++    DXGI_RGB curve[1024];
++    for (UINT i = 0; i < 1024; i++) {
++      float x = float(i) / 1023.0f;
++      float y = x <= 0.0031308f
++        ? 12.92f * x
++        : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
++      curve[i] = { y, y, y };
++    }
++
++    HRESULT hr = presenter->SetGammaControl(1024, curve);
++    Logger::info(str::format("Livehime preview gamma applied, hr ", hr));
++  }
+   
+   DxgiSwapChain::DxgiSwapChain(
+           DxgiFactory*                pFactory,
+@@ -50,6 +77,8 @@ namespace dxvk {
+     UpdateSourceSize(m_desc.Width, m_desc.Height);
+     UpdateColorSpace(m_desc.Format, m_colorSpace);
+ 
++    applyLivehimePreviewGamma(m_presenter.ptr(), m_desc.Width, m_desc.Height);
++
+     // Somewhat hacky way to determine whether to forward the
+     // display refresh rate in windowed mode even with a sync
+     // interval of 1.

@@ -1,0 +1,534 @@
+diff --git a/src/dxgi/dxgi_output.cpp b/src/dxgi/dxgi_output.cpp
+index 8814f5c..faf93ec 100644
+--- a/src/dxgi/dxgi_output.cpp
++++ b/src/dxgi/dxgi_output.cpp
+@@ -18,6 +18,10 @@
+ #include "../util/util_sleep.h"
+ #include "../util/util_time.h"
+ 
++/* Implemented in dxgi_output_duplication.c. */
++extern "C" HRESULT dxgi_output_duplication_create(IDXGIOutput *output, IUnknown *device,
++        IDXGIOutputDuplication **output_duplication);
++
+ namespace dxvk {
+ 
+   DxgiOutput::DxgiOutput(
+@@ -508,16 +512,32 @@ namespace dxvk {
+           IDXGIOutputDuplication**  ppOutputDuplication) {
+     InitReturnPtr(ppOutputDuplication);
+ 
+-    if (!pDevice)
++    if (!pDevice || !ppOutputDuplication)
+       return E_INVALIDARG;
+-    
+-    static bool s_errorShown = false;
+ 
+-    if (!std::exchange(s_errorShown, true))
+-      Logger::err("DxgiOutput::DuplicateOutput1: Not implemented");
+-    
+-    // At least return a valid error code
+-    return DXGI_ERROR_UNSUPPORTED;
++    if (SupportedFormatsCount > 0) {
++      bool supported = false;
++
++      for (UINT i = 0; i < SupportedFormatsCount; i++) {
++        if (pSupportedFormats[i] == DXGI_FORMAT_B8G8R8A8_UNORM
++         || pSupportedFormats[i] == DXGI_FORMAT_R8G8B8A8_UNORM
++         || pSupportedFormats[i] == DXGI_FORMAT_UNKNOWN)
++          supported = true;
++      }
++
++      if (!supported)
++        return DXGI_ERROR_UNSUPPORTED;
++    }
++
++    IDXGIOutput *output = nullptr;
++    HRESULT hr = QueryInterface(__uuidof(IDXGIOutput), reinterpret_cast<void**>(&output));
++
++    if (FAILED(hr))
++      return hr;
++
++    hr = dxgi_output_duplication_create(output, pDevice, ppOutputDuplication);
++    output->Release();
++    return hr;
+   }
+ 
+ 
+diff --git a/src/dxgi/dxgi_output_duplication.c b/src/dxgi/dxgi_output_duplication.c
+new file mode 100644
+index 0000000..e344cc4
+--- /dev/null
++++ b/src/dxgi/dxgi_output_duplication.c
+@@ -0,0 +1,460 @@
++/*
++ * DXGI output duplication for the Livehime Wine capture path.
++ *
++ * Livehime's capture code expects IDXGIOutputDuplication, but the frames are
++ * produced by a host helper over PipeWire.  The helper publishes BGRA frames
++ * in a small shared-memory ring slot; this file exposes that slot through the
++ * normal DXGI duplication interface so OBS and Livehime do not need a
++ * Wine-side shim at all.
++ *
++ * MIT licensed.  See LICENSE.
++ */
++
++#define COBJMACROS
++#include <windows.h>
++#include <d3d11.h>
++#include <dxgi1_2.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define LH_MAGIC 0x3143484cU
++#define LH_SHM_PATH L"Z:\\dev\\shm\\livehime-capture.bin"
++
++typedef struct LhFrameHeader {
++    uint32_t magic;
++    uint32_t header_size;
++    uint32_t width;
++    uint32_t height;
++    uint32_t stride;
++    uint32_t format;
++    volatile uint32_t sequence;
++    uint32_t frame_size;
++    uint64_t timestamp;
++} LhFrameHeader;
++
++typedef struct LhDuplication {
++    IDXGIOutputDuplication iface;
++    LONG refs;
++    IDXGIOutput *output;
++    ID3D11Device *device;
++    DXGI_OUTDUPL_DESC desc;
++    HANDLE file;
++    HANDLE mapping;
++    const LhFrameHeader *frame;
++    SIZE_T map_size;
++    BYTE *pixels;
++    uint32_t last_sequence;
++    BOOL held;
++} LhDuplication;
++
++static inline LhDuplication *lh_from_iface(IDXGIOutputDuplication *iface)
++{
++    return (LhDuplication *)((BYTE *)iface - offsetof(LhDuplication, iface));
++}
++
++static void lh_close_mapping(LhDuplication *dup)
++{
++    if (dup->frame)
++        UnmapViewOfFile(dup->frame);
++    if (dup->mapping)
++        CloseHandle(dup->mapping);
++    if (dup->file)
++        CloseHandle(dup->file);
++    dup->frame = NULL;
++    dup->mapping = NULL;
++    dup->file = NULL;
++    dup->map_size = 0;
++}
++
++static BOOL lh_open_mapping(LhDuplication *dup)
++{
++    LARGE_INTEGER size;
++    HANDLE file, mapping;
++    const LhFrameHeader *frame;
++
++    lh_close_mapping(dup);
++
++    file = CreateFileW(LH_SHM_PATH, GENERIC_READ,
++            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
++            FILE_ATTRIBUTE_NORMAL, NULL);
++    if (file == INVALID_HANDLE_VALUE)
++        return FALSE;
++
++    if (!GetFileSizeEx(file, &size) || size.QuadPart < (LONGLONG)sizeof(LhFrameHeader)) {
++        CloseHandle(file);
++        return FALSE;
++    }
++
++    mapping = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
++    if (!mapping) {
++        CloseHandle(file);
++        return FALSE;
++    }
++
++    frame = (const LhFrameHeader *)MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
++    if (!frame) {
++        CloseHandle(mapping);
++        CloseHandle(file);
++        return FALSE;
++    }
++
++    dup->file = file;
++    dup->mapping = mapping;
++    dup->frame = frame;
++    dup->map_size = (SIZE_T)size.QuadPart;
++    return TRUE;
++}
++
++static BOOL lh_header_valid(const LhDuplication *dup)
++{
++    const LhFrameHeader *h = dup->frame;
++
++    if (!h || h->magic != LH_MAGIC || h->header_size < sizeof(LhFrameHeader))
++        return FALSE;
++    if (!h->width || !h->height || h->width > 16384 || h->height > 16384)
++        return FALSE;
++    if (h->stride < h->width * 4)
++        return FALSE;
++    if (h->frame_size < (uint64_t)h->stride * h->height)
++        return FALSE;
++    if (dup->map_size < sizeof(LhFrameHeader) + (SIZE_T)h->frame_size)
++        return FALSE;
++    return TRUE;
++}
++
++static BOOL lh_wait_frame(LhDuplication *dup, UINT timeout_ms, uint32_t *sequence)
++{
++    const LhFrameHeader *h = dup->frame;
++    uint64_t deadline = GetTickCount64() + timeout_ms;
++
++    if (!lh_header_valid(dup))
++        return FALSE;
++
++    for (;;) {
++        uint32_t before = h->sequence;
++        uint32_t after;
++
++        if (!(before & 1) && before != dup->last_sequence) {
++            if (h->width != dup->desc.ModeDesc.Width
++                    || h->height != dup->desc.ModeDesc.Height
++                    || h->stride < h->width * 4)
++                return FALSE;
++
++            if (h->stride == h->width * 4) {
++                memcpy(dup->pixels, (const BYTE *)(h + 1),
++                        (SIZE_T)h->width * h->height * 4);
++            } else {
++                const BYTE *src = (const BYTE *)(h + 1);
++                UINT y;
++
++                for (y = 0; y < h->height; y++)
++                    memcpy(dup->pixels + (SIZE_T)y * h->width * 4,
++                            src + (SIZE_T)y * h->stride, (SIZE_T)h->width * 4);
++            }
++
++            after = h->sequence;
++            if (before == after && !(after & 1)) {
++                dup->last_sequence = after;
++                *sequence = after;
++                return TRUE;
++            }
++        }
++
++        if (GetTickCount64() >= deadline)
++            return FALSE;
++        Sleep(1);
++    }
++}
++
++static HRESULT lh_create_texture(LhDuplication *dup, IDXGIResource **resource)
++{
++    D3D11_TEXTURE2D_DESC desc;
++    D3D11_SUBRESOURCE_DATA data;
++    ID3D11Texture2D *texture = NULL;
++    HRESULT hr;
++
++    memset(&desc, 0, sizeof(desc));
++    desc.Width = dup->desc.ModeDesc.Width;
++    desc.Height = dup->desc.ModeDesc.Height;
++    desc.MipLevels = 1;
++    desc.ArraySize = 1;
++    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++    desc.SampleDesc.Count = 1;
++    desc.Usage = D3D11_USAGE_DEFAULT;
++    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++
++    memset(&data, 0, sizeof(data));
++    data.pSysMem = dup->pixels;
++    data.SysMemPitch = desc.Width * 4;
++
++    hr = dup->device->lpVtbl->CreateTexture2D(dup->device, &desc, &data, &texture);
++    if (FAILED(hr))
++        return hr;
++
++    hr = texture->lpVtbl->QueryInterface(texture, &IID_IDXGIResource, (void **)resource);
++    texture->lpVtbl->Release(texture);
++    return hr;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_QueryInterface(IDXGIOutputDuplication *iface,
++        REFIID iid, void **object)
++{
++    if (!object)
++        return E_POINTER;
++
++    if (IsEqualGUID(iid, &IID_IUnknown)
++            || IsEqualGUID(iid, &IID_IDXGIObject)
++            || IsEqualGUID(iid, &IID_IDXGIOutputDuplication)) {
++        iface->lpVtbl->AddRef(iface);
++        *object = iface;
++        return S_OK;
++    }
++
++    *object = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG STDMETHODCALLTYPE lh_AddRef(IDXGIOutputDuplication *iface)
++{
++    return (ULONG)InterlockedIncrement(&lh_from_iface(iface)->refs);
++}
++
++static ULONG STDMETHODCALLTYPE lh_Release(IDXGIOutputDuplication *iface)
++{
++    LhDuplication *dup = lh_from_iface(iface);
++    ULONG refs = (ULONG)InterlockedDecrement(&dup->refs);
++
++    if (!refs) {
++        lh_close_mapping(dup);
++        if (dup->device)
++            dup->device->lpVtbl->Release(dup->device);
++        if (dup->output)
++            dup->output->lpVtbl->Release(dup->output);
++        free(dup->pixels);
++        free(dup);
++    }
++
++    return refs;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_SetPrivateData(IDXGIOutputDuplication *iface,
++        REFGUID guid, UINT size, const void *data)
++{
++    (void)iface; (void)guid; (void)size; (void)data;
++    return E_NOTIMPL;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_SetPrivateDataInterface(IDXGIOutputDuplication *iface,
++        REFGUID guid, const IUnknown *data)
++{
++    (void)iface; (void)guid; (void)data;
++    return E_NOTIMPL;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_GetPrivateData(IDXGIOutputDuplication *iface,
++        REFGUID guid, UINT *size, void *data)
++{
++    (void)iface; (void)guid; (void)size; (void)data;
++    return E_NOTIMPL;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_GetParent(IDXGIOutputDuplication *iface,
++        REFIID iid, void **parent)
++{
++    LhDuplication *dup = lh_from_iface(iface);
++    return dup->output->lpVtbl->QueryInterface(dup->output, iid, parent);
++}
++
++static void STDMETHODCALLTYPE lh_GetDesc(IDXGIOutputDuplication *iface,
++        DXGI_OUTDUPL_DESC *desc)
++{
++    *desc = lh_from_iface(iface)->desc;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_AcquireNextFrame(IDXGIOutputDuplication *iface,
++        UINT timeout, DXGI_OUTDUPL_FRAME_INFO *info, IDXGIResource **resource)
++{
++    LhDuplication *dup = lh_from_iface(iface);
++    uint32_t sequence = 0;
++    HRESULT hr;
++
++    if (!info || !resource || dup->held)
++        return DXGI_ERROR_INVALID_CALL;
++
++    *resource = NULL;
++
++    if (dup->frame && !lh_header_valid(dup))
++        lh_close_mapping(dup);
++
++    if (!dup->frame && !lh_open_mapping(dup))
++        return DXGI_ERROR_WAIT_TIMEOUT;
++
++    if (!lh_wait_frame(dup, timeout, &sequence))
++        return DXGI_ERROR_WAIT_TIMEOUT;
++
++    hr = lh_create_texture(dup, resource);
++    if (FAILED(hr))
++        return hr;
++
++    memset(info, 0, sizeof(*info));
++    info->LastPresentTime.QuadPart = (LONGLONG)dup->frame->timestamp;
++    info->AccumulatedFrames = 1;
++    info->PointerPosition.Visible = FALSE;
++    (void)sequence;
++    dup->held = TRUE;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_GetFrameDirtyRects(IDXGIOutputDuplication *iface,
++        UINT size, RECT *rects, UINT *required)
++{
++    LhDuplication *dup = lh_from_iface(iface);
++    RECT full;
++
++    if (!required)
++        return E_INVALIDARG;
++
++    *required = sizeof(RECT);
++    if (!rects || size < sizeof(RECT))
++        return rects ? DXGI_ERROR_MORE_DATA : S_OK;
++
++    SetRect(&full, 0, 0, (int)dup->desc.ModeDesc.Width, (int)dup->desc.ModeDesc.Height);
++    *rects = full;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_GetFrameMoveRects(IDXGIOutputDuplication *iface,
++        UINT size, DXGI_OUTDUPL_MOVE_RECT *rects, UINT *required)
++{
++    (void)iface; (void)size; (void)rects;
++    if (!required)
++        return E_INVALIDARG;
++    *required = 0;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_GetFramePointerShape(IDXGIOutputDuplication *iface,
++        UINT size, void *shape, UINT *required, DXGI_OUTDUPL_POINTER_SHAPE_INFO *info)
++{
++    (void)iface; (void)size; (void)shape;
++    if (!required || !info)
++        return E_INVALIDARG;
++    memset(info, 0, sizeof(*info));
++    *required = 0;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_MapDesktopSurface(IDXGIOutputDuplication *iface,
++        DXGI_MAPPED_RECT *rect)
++{
++    (void)iface; (void)rect;
++    return DXGI_ERROR_UNSUPPORTED;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_UnMapDesktopSurface(IDXGIOutputDuplication *iface)
++{
++    (void)iface;
++    return DXGI_ERROR_UNSUPPORTED;
++}
++
++static HRESULT STDMETHODCALLTYPE lh_ReleaseFrame(IDXGIOutputDuplication *iface)
++{
++    LhDuplication *dup = lh_from_iface(iface);
++
++    if (!dup->held)
++        return DXGI_ERROR_INVALID_CALL;
++
++    dup->held = FALSE;
++    return S_OK;
++}
++
++static IDXGIOutputDuplicationVtbl lh_vtbl = {
++    lh_QueryInterface,
++    lh_AddRef,
++    lh_Release,
++    lh_SetPrivateData,
++    lh_SetPrivateDataInterface,
++    lh_GetPrivateData,
++    lh_GetParent,
++    lh_GetDesc,
++    lh_AcquireNextFrame,
++    lh_GetFrameDirtyRects,
++    lh_GetFrameMoveRects,
++    lh_GetFramePointerShape,
++    lh_MapDesktopSurface,
++    lh_UnMapDesktopSurface,
++    lh_ReleaseFrame,
++};
++
++HRESULT dxgi_output_duplication_create(IDXGIOutput *output, IUnknown *device,
++        IDXGIOutputDuplication **out)
++{
++    DXGI_OUTPUT_DESC output_desc;
++    LhDuplication *dup;
++    ID3D11Device *d3d11 = NULL;
++    HRESULT hr;
++    UINT width, height;
++
++    if (!output || !device || !out)
++        return E_INVALIDARG;
++    *out = NULL;
++
++    hr = device->lpVtbl->QueryInterface(device, &IID_ID3D11Device, (void **)&d3d11);
++    if (FAILED(hr))
++        return DXGI_ERROR_INVALID_CALL;
++
++    hr = output->lpVtbl->GetDesc(output, &output_desc);
++    if (FAILED(hr)) {
++        d3d11->lpVtbl->Release(d3d11);
++        return hr;
++    }
++
++    width = (UINT)(output_desc.DesktopCoordinates.right - output_desc.DesktopCoordinates.left);
++    height = (UINT)(output_desc.DesktopCoordinates.bottom - output_desc.DesktopCoordinates.top);
++
++    dup = (LhDuplication *)calloc(1, sizeof(*dup));
++    if (!dup) {
++        d3d11->lpVtbl->Release(d3d11);
++        return E_OUTOFMEMORY;
++    }
++
++    dup->iface.lpVtbl = &lh_vtbl;
++    dup->refs = 1;
++    dup->device = d3d11;
++    dup->output = output;
++    output->lpVtbl->AddRef(output);
++
++    if (lh_open_mapping(dup) && lh_header_valid(dup)) {
++        width = dup->frame->width;
++        height = dup->frame->height;
++    } else {
++        lh_close_mapping(dup);
++    }
++
++    if (!width || !height || width > 16384 || height > 16384 || !dup->device) {
++        dup->iface.lpVtbl->Release(&dup->iface);
++        return DXGI_ERROR_INVALID_CALL;
++    }
++
++    dup->desc.ModeDesc.Width = width;
++    dup->desc.ModeDesc.Height = height;
++    dup->desc.ModeDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++    dup->desc.ModeDesc.RefreshRate.Numerator = 60;
++    dup->desc.ModeDesc.RefreshRate.Denominator = 1;
++    dup->desc.ModeDesc.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_PROGRESSIVE;
++    dup->desc.ModeDesc.Scaling = DXGI_MODE_SCALING_UNSPECIFIED;
++    dup->desc.Rotation = output_desc.Rotation;
++    dup->desc.DesktopImageInSystemMemory = FALSE;
++
++    dup->pixels = (BYTE *)calloc((SIZE_T)width * height, 4);
++    if (!dup->pixels) {
++        dup->iface.lpVtbl->Release(&dup->iface);
++        return E_OUTOFMEMORY;
++    }
++
++    *out = &dup->iface;
++    return S_OK;
++}
+diff --git a/src/dxgi/meson.build b/src/dxgi/meson.build
+index a9ed5e7..6449099 100644
+--- a/src/dxgi/meson.build
++++ b/src/dxgi/meson.build
+@@ -9,6 +9,7 @@ dxgi_src = [
+   'dxgi_monitor.cpp',
+   'dxgi_options.cpp',
+   'dxgi_output.cpp',
++  'dxgi_output_duplication.c',
+   'dxgi_surface.cpp',
+   'dxgi_swapchain.cpp',
+ ]

@@ -1,0 +1,619 @@
+/*
+ * Host-side screen capture helper for the Wine DXGI bridge.
+ *
+ * It opens an xdg-desktop-portal ScreenCast session, connects to the returned
+ * PipeWire node, and publishes the latest BGRA frame in /dev/shm so the Wine
+ * dxgi implementation can hand it to OBS without sharing a Wine Unix library.
+ */
+
+#include <errno.h>
+#include <fcntl.h>
+#include <gio/gio.h>
+#include <gio/gunixfdlist.h>
+#include <math.h>
+#include <pipewire/pipewire.h>
+#include <signal.h>
+#include <spa/param/buffers.h>
+#include <spa/param/video/format-utils.h>
+#include <spa/utils/hook.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CAPTURE_PATH "/dev/shm/livehime-capture.bin"
+#define CAPTURE_SIZE (64u * 1024u * 1024u)
+#define CAPTURE_MAGIC 0x3143484cu
+
+struct capture_header
+{
+    uint32_t magic;
+    uint32_t header_size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t format;
+    volatile uint32_t sequence;
+    uint32_t frame_size;
+    uint64_t timestamp;
+};
+
+struct capture
+{
+    int fd;
+    struct capture_header *header;
+    uint8_t *data;
+    size_t capacity;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t format;
+    uint64_t frames;
+    uint64_t last_report;
+};
+
+static uint8_t srgb_lut[256];
+static int srgb_encode = 1;
+
+struct portal
+{
+    GDBusConnection *connection;
+    GMainLoop *loop;
+    char *session_handle;
+    char *restore_token;
+    char *token_path;
+    uint32_t node_id;
+    int pipewire_fd;
+    struct spa_hook stream_listener;
+    struct pw_stream_events stream_events;
+};
+
+struct request_state
+{
+    GMainLoop *loop;
+    uint32_t response;
+    GVariant *results;
+    gboolean done;
+};
+
+static struct capture capture;
+static volatile sig_atomic_t running = 1;
+
+static void on_signal(int signo)
+{
+    (void)signo;
+    running = 0;
+}
+
+static void load_restore_token(struct portal *portal)
+{
+    char *directory, *contents = NULL;
+
+    directory = g_build_filename(g_get_user_state_dir(), "livehime-capture", NULL);
+    g_mkdir_with_parents(directory, 0700);
+    portal->token_path = g_build_filename(directory, "restore_token", NULL);
+    g_free(directory);
+    if (g_file_get_contents(portal->token_path, &contents, NULL, NULL))
+    {
+        g_strstrip(contents);
+        if (*contents)
+            portal->restore_token = contents;
+        else
+            g_free(contents);
+    }
+}
+
+static void save_restore_token(struct portal *portal, const char *token)
+{
+    int fd;
+
+    if (!portal->token_path || !token || !*token)
+        return;
+    fd = open(portal->token_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return;
+    (void)!write(fd, token, strlen(token));
+    close(fd);
+}
+
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+static void srgb_init(void)
+{
+    int i;
+
+    for (i = 0; i < 256; ++i)
+    {
+        double c = i / 255.0;
+        double s = c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+        srgb_lut[i] = (uint8_t)lround(s * 255.0);
+    }
+}
+
+static int capture_init(void)
+{
+    struct capture_header *header;
+    const char *env;
+
+    env = getenv("LIVEHIME_CAPTURE_SRGB");
+    /* Raw BGRA is the safe default: the encoder expects display-referred
+     * pixels, and pre-encoding here makes the stream look washed out. */
+    srgb_encode = env && strcmp(env, "1") == 0;
+    srgb_init();
+
+    capture.fd = open(CAPTURE_PATH, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (capture.fd < 0)
+    {
+        fprintf(stderr, "open %s: %s\n", CAPTURE_PATH, strerror(errno));
+        return -1;
+    }
+    if (ftruncate(capture.fd, CAPTURE_SIZE) < 0)
+    {
+        fprintf(stderr, "ftruncate: %s\n", strerror(errno));
+        close(capture.fd);
+        capture.fd = -1;
+        return -1;
+    }
+
+    capture.data = mmap(NULL, CAPTURE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, capture.fd, 0);
+    if (capture.data == MAP_FAILED)
+    {
+        fprintf(stderr, "mmap: %s\n", strerror(errno));
+        close(capture.fd);
+        capture.fd = -1;
+        return -1;
+    }
+
+    header = capture.header = (struct capture_header *)capture.data;
+    memset(header, 0, sizeof(*header));
+    header->magic = CAPTURE_MAGIC;
+    header->header_size = sizeof(*header);
+    header->format = 0; /* BGRA */
+    capture.capacity = CAPTURE_SIZE - sizeof(*header);
+    return 0;
+}
+
+static void capture_publish(const uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride)
+{
+    struct capture_header *header = capture.header;
+    uint32_t sequence;
+    size_t size;
+
+    if (!header || !pixels || !width || !height || stride < width * 4)
+        return;
+
+    size = (size_t)stride * height;
+    if (size > capture.capacity)
+    {
+        fprintf(stderr, "frame too large: %zu > %zu\n", size, capture.capacity);
+        return;
+    }
+
+    sequence = header->sequence;
+    header->sequence = sequence + 1;
+    __sync_synchronize();
+
+    header->width = width;
+    header->height = height;
+    header->stride = stride;
+    header->frame_size = (uint32_t)size;
+    header->timestamp = now_ns();
+    memcpy(header + 1, pixels, size);
+
+    /* Livehime's OBS preview decodes the duplication texture as sRGB but
+     * does not re-encode it for the preview target.  Pre-encode here so the
+     * preview matches the desktop; LIVEHIME_CAPTURE_SRGB=0 disables this. */
+    if (srgb_encode)
+    {
+        uint8_t *dst = (uint8_t *)(header + 1);
+        size_t i;
+
+        for (i = 0; i + 3 < size; i += 4)
+        {
+            dst[i + 0] = srgb_lut[dst[i + 0]];
+            dst[i + 1] = srgb_lut[dst[i + 1]];
+            dst[i + 2] = srgb_lut[dst[i + 2]];
+        }
+    }
+
+    __sync_synchronize();
+    header->sequence = sequence + 2;
+
+    capture.width = width;
+    capture.height = height;
+    capture.stride = stride;
+    capture.frames++;
+    if (header->timestamp - capture.last_report > 5ull * 1000000000ull)
+    {
+        capture.last_report = header->timestamp;
+        fprintf(stderr, "capture: %ux%u, %llu frames\n", width, height,
+                (unsigned long long)capture.frames);
+    }
+}
+
+static void on_response(GDBusConnection *connection, const char *sender, const char *path,
+        const char *interface, const char *signal, GVariant *parameters, gpointer user_data)
+{
+    struct request_state *state = user_data;
+    uint32_t response;
+    GVariant *results;
+
+    (void)connection; (void)sender; (void)path; (void)interface; (void)signal;
+    if (state->done)
+        return;
+    g_variant_get(parameters, "(u@a{sv})", &response, &results);
+    state->response = response;
+    state->results = results;
+    state->done = TRUE;
+    g_main_loop_quit(state->loop);
+}
+
+static char *request_path(const char *sender, const char *token)
+{
+    char *sanitized = g_strdup(sender);
+    char *p;
+    char *path;
+
+    for (p = sanitized; *p; ++p)
+    {
+        if (*p == ':' || *p == '.')
+            *p = '_';
+    }
+    if (sanitized[0] == '_')
+        memmove(sanitized, sanitized + 1, strlen(sanitized));
+    path = g_strdup_printf("/org/freedesktop/portal/desktop/request/%s/%s", sanitized, token);
+    g_free(sanitized);
+    return path;
+}
+
+static GVariant *portal_request(struct portal *portal, const char *interface, const char *method,
+        GVariant *parameters, const char *token, GError **error)
+{
+    struct request_state state = {0};
+    const char *sender = g_dbus_connection_get_unique_name(portal->connection);
+    char *path = request_path(sender, token);
+    GVariant *reply;
+    guint subscription;
+
+    state.loop = portal->loop;
+    fprintf(stderr, "portal %s request path: %s\n", method, path);
+    subscription = g_dbus_connection_signal_subscribe(portal->connection,
+            "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response",
+            NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_response, &state, NULL);
+
+    reply = g_dbus_connection_call_sync(portal->connection,
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+            interface, method, parameters, G_VARIANT_TYPE("(o)"),
+            G_DBUS_CALL_FLAGS_NONE, 120000, NULL, error);
+    if (!reply)
+    {
+        g_dbus_connection_signal_unsubscribe(portal->connection, subscription);
+        g_free(path);
+        return NULL;
+    }
+    {
+        const char *reply_path;
+        g_variant_get(reply, "(&o)", &reply_path);
+        fprintf(stderr, "portal %s reply path: %s\n", method, reply_path);
+    }
+
+    if (!state.done)
+        g_main_loop_run(state.loop);
+    g_dbus_connection_signal_unsubscribe(portal->connection, subscription);
+    g_variant_unref(reply);
+    g_free(path);
+
+    if (!state.done)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "portal request timed out");
+        return NULL;
+    }
+
+    if (state.response != 0)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                "portal request rejected with response %u", state.response);
+        g_variant_unref(state.results);
+        return NULL;
+    }
+
+    return state.results;
+}
+
+static int portal_open(struct portal *portal)
+{
+    GVariantBuilder options;
+    GVariant *results;
+    GError *error = NULL;
+    char token[64];
+    const char *session;
+
+    portal->connection = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
+    if (!portal->connection)
+    {
+        fprintf(stderr, "session bus: %s\n", error->message);
+        g_error_free(error);
+        return -1;
+    }
+    portal->loop = g_main_loop_new(NULL, FALSE);
+    load_restore_token(portal);
+
+    snprintf(token, sizeof(token), "create_%u", g_random_int());
+    g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&options, "{sv}", "session_handle_token", g_variant_new_string("livehime_capture"));
+    g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
+    results = portal_request(portal, "org.freedesktop.portal.ScreenCast", "CreateSession",
+            g_variant_new("(a{sv})", &options), token, &error);
+    if (!results)
+    {
+        fprintf(stderr, "CreateSession: %s\n", error->message);
+        g_error_free(error);
+        return -1;
+    }
+    if (!g_variant_lookup(results, "session_handle", "&s", &session))
+    {
+        fprintf(stderr, "CreateSession returned no session handle\n");
+        g_variant_unref(results);
+        return -1;
+    }
+    portal->session_handle = g_strdup(session);
+    g_variant_unref(results);
+    fprintf(stderr, "portal session: %s\n", portal->session_handle);
+
+    snprintf(token, sizeof(token), "select_%u", g_random_int());
+    g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
+    g_variant_builder_add(&options, "{sv}", "types", g_variant_new_uint32(1));
+    g_variant_builder_add(&options, "{sv}", "multiple", g_variant_new_boolean(FALSE));
+    g_variant_builder_add(&options, "{sv}", "cursor_mode", g_variant_new_uint32(1));
+    g_variant_builder_add(&options, "{sv}", "persist_mode", g_variant_new_uint32(2));
+    if (portal->restore_token && *portal->restore_token)
+        g_variant_builder_add(&options, "{sv}", "restore_token", g_variant_new_string(portal->restore_token));
+    results = portal_request(portal, "org.freedesktop.portal.ScreenCast", "SelectSources",
+            g_variant_new("(oa{sv})", portal->session_handle, &options), token, &error);
+    if (!results)
+    {
+        fprintf(stderr, "SelectSources: %s\n", error->message);
+        g_error_free(error);
+        return -1;
+    }
+    g_variant_unref(results);
+
+    snprintf(token, sizeof(token), "start_%u", g_random_int());
+    g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
+    results = portal_request(portal, "org.freedesktop.portal.ScreenCast", "Start",
+            g_variant_new("(osa{sv})", portal->session_handle, "", &options), token, &error);
+    if (!results)
+    {
+        fprintf(stderr, "Start: %s\n", error->message);
+        g_error_free(error);
+        return -1;
+    }
+
+    {
+        GVariant *streams = g_variant_lookup_value(results, "streams", G_VARIANT_TYPE("a(ua{sv})"));
+        GVariant *properties = NULL;
+        const char *restore_token = NULL;
+
+        if (g_variant_lookup(results, "restore_token", "&s", &restore_token))
+            save_restore_token(portal, restore_token);
+        if (!streams || !g_variant_n_children(streams))
+        {
+            fprintf(stderr, "Start returned no streams\n");
+            if (streams) g_variant_unref(streams);
+            g_variant_unref(results);
+            return -1;
+        }
+        g_variant_get_child(streams, 0, "(u@a{sv})", &portal->node_id, &properties);
+        if (properties) g_variant_unref(properties);
+        g_variant_unref(streams);
+    }
+    g_variant_unref(results);
+    fprintf(stderr, "portal stream node: %u\n", portal->node_id);
+
+    {
+        GUnixFDList *fd_list = NULL;
+        GVariant *reply;
+        gint32 fd_index;
+        g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+        reply = g_dbus_connection_call_with_unix_fd_list_sync(portal->connection,
+                "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote",
+                g_variant_new("(oa{sv})", portal->session_handle, &options),
+                G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, 30000,
+                NULL, &fd_list, NULL, &error);
+        if (!reply)
+        {
+            fprintf(stderr, "OpenPipeWireRemote: %s\n", error->message);
+            g_error_free(error);
+            return -1;
+        }
+        g_variant_get(reply, "(h)", &fd_index);
+        portal->pipewire_fd = g_unix_fd_list_get(fd_list, fd_index, &error);
+        g_variant_unref(reply);
+        g_object_unref(fd_list);
+        if (portal->pipewire_fd < 0)
+        {
+            fprintf(stderr, "portal fd: %s\n", error->message);
+            g_error_free(error);
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+static void on_stream_state_changed(void *data, enum pw_stream_state old, enum pw_stream_state state,
+        const char *error)
+{
+    (void)data; (void)old;
+    fprintf(stderr, "pipewire state: %s%s%s\n", pw_stream_state_as_string(state),
+            error ? ": " : "", error ? error : "");
+    if (state == PW_STREAM_STATE_ERROR)
+        running = 0;
+}
+
+static void on_stream_param_changed(void *data, uint32_t id, const struct spa_pod *param)
+{
+    struct spa_video_info info;
+    (void)data;
+    if (id != SPA_PARAM_Format || !param)
+        return;
+    if (spa_format_video_parse(param, &info) < 0)
+        return;
+    if (info.media_subtype != SPA_MEDIA_SUBTYPE_raw)
+        return;
+    capture.width = info.info.raw.size.width;
+    capture.height = info.info.raw.size.height;
+    capture.stride = capture.width * 4;
+    fprintf(stderr, "format: %dx%d, spa format %u, stride unknown\n",
+            info.info.raw.size.width, info.info.raw.size.height, info.info.raw.format);
+}
+
+static void on_stream_process(void *data)
+{
+    struct pw_stream *stream = data;
+    struct pw_buffer *buffer;
+    struct spa_buffer *spa_buffer;
+    struct spa_data *spa_data;
+    uint8_t *pixels;
+    int32_t stride;
+    uint32_t width, height;
+
+    if (!(buffer = pw_stream_dequeue_buffer(stream)))
+        return;
+    spa_buffer = buffer->buffer;
+    spa_data = &spa_buffer->datas[0];
+    if (!spa_data->data || !spa_data->chunk)
+    {
+        pw_stream_queue_buffer(stream, buffer);
+        return;
+    }
+
+    width = capture.width;
+    height = capture.height;
+    stride = spa_data->chunk->stride;
+    pixels = (uint8_t *)spa_data->data + spa_data->chunk->offset;
+    if (!width || !height || stride < (int32_t)width * 4)
+    {
+        pw_stream_queue_buffer(stream, buffer);
+        return;
+    }
+
+    capture_publish(pixels, width, height, (uint32_t)stride);
+    pw_stream_queue_buffer(stream, buffer);
+}
+
+static int pipewire_open(struct portal *portal)
+{
+    struct pw_thread_loop *loop;
+    struct pw_context *context;
+    struct pw_core *core;
+    struct pw_stream *stream;
+    struct spa_pod_builder builder;
+    const struct spa_pod *params[2];
+    uint8_t buffer[2048];
+    struct spa_rectangle size = SPA_RECTANGLE(0, 0);
+    int res;
+
+    pw_init(NULL, NULL);
+    loop = pw_thread_loop_new("livehime-capture", NULL);
+    if (!loop)
+        return -1;
+    context = pw_context_new(pw_thread_loop_get_loop(loop), NULL, 0);
+    if (!context)
+        return -1;
+    if (pw_thread_loop_start(loop) < 0)
+        return -1;
+
+    pw_thread_loop_lock(loop);
+    core = pw_context_connect_fd(context, portal->pipewire_fd, NULL, 0);
+    if (!core)
+    {
+        pw_thread_loop_unlock(loop);
+        fprintf(stderr, "pw_context_connect_fd failed\n");
+        return -1;
+    }
+    portal->pipewire_fd = -1;
+
+    stream = pw_stream_new(core, "livehime-capture", NULL);
+    if (!stream)
+    {
+        pw_thread_loop_unlock(loop);
+        return -1;
+    }
+    portal->stream_events.version = PW_VERSION_STREAM_EVENTS;
+    portal->stream_events.state_changed = on_stream_state_changed;
+    portal->stream_events.param_changed = on_stream_param_changed;
+    portal->stream_events.process = on_stream_process;
+    pw_stream_add_listener(stream, &portal->stream_listener, &portal->stream_events, stream);
+
+    spa_pod_builder_init(&builder, buffer, sizeof(buffer));
+    params[0] = spa_pod_builder_add_object(&builder,
+            SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+            SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
+            SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+            SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(4,
+                    SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_BGRx,
+                    SPA_VIDEO_FORMAT_RGBA, SPA_VIDEO_FORMAT_RGBx),
+            SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&size,
+                    &SPA_RECTANGLE(1, 1), &SPA_RECTANGLE(8192, 8192)),
+            SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&SPA_FRACTION(0, 1),
+                    &SPA_FRACTION(0, 1), &SPA_FRACTION(240, 1)));
+    params[1] = spa_pod_builder_add_object(&builder,
+            SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
+            SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 2, 8),
+            SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1),
+            SPA_PARAM_BUFFERS_dataType, SPA_POD_Int((1u << SPA_DATA_MemPtr) | (1u << SPA_DATA_MemFd)));
+
+    res = pw_stream_connect(stream, PW_DIRECTION_INPUT, portal->node_id,
+            PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, params, 2);
+    pw_thread_loop_unlock(loop);
+    if (res < 0)
+    {
+        fprintf(stderr, "pw_stream_connect: %s\n", strerror(-res));
+        return -1;
+    }
+    fprintf(stderr, "pipewire stream connected\n");
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    struct portal portal = {0};
+    (void)argc; (void)argv;
+
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+
+    if (capture_init() < 0)
+        return 1;
+    if (portal_open(&portal) < 0)
+        return 1;
+    if (pipewire_open(&portal) < 0)
+        return 1;
+
+    while (running)
+        sleep(1);
+
+    fprintf(stderr, "captured %llu frames\n", (unsigned long long)capture.frames);
+    if (capture.header)
+    {
+        capture.header->magic = 0;
+        munmap(capture.data, CAPTURE_SIZE);
+    }
+    if (capture.fd >= 0)
+        close(capture.fd);
+    return 0;
+}

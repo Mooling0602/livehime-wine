@@ -1,0 +1,65 @@
+# 架构与共享内存协议
+
+## 组件
+
+### livehime-capture
+
+宿主进程，通过 PipeWire 的 `pipewire` 库连接屏幕捕获源。它把一帧 BGRA
+数据写到 `/dev/shm/livehime-capture.bin`，不参与 Wine 进程。
+
+共享内存布局：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| magic | uint32 | `LHC1`（0x3143484c） |
+| header_size | uint32 | header 大小 |
+| width / height | uint32 | 画面尺寸 |
+| stride | uint32 | 每行字节数 |
+| format | uint32 | 像素格式标记 |
+| sequence | uint32 | 奇偶锁；写入时递增 |
+| frame_size | uint32 | 像素数据长度 |
+| timestamp | uint64 | 帧时间戳 |
+
+像素数据紧跟 header。写入方先让 sequence 变成奇数，写完再变偶数；读取方
+只在偶数且与上次不同时复制，复制后再次确认 sequence 未变。
+
+### DXVK dxgi.dll
+
+`src/dxgi/dxgi_output_duplication.c` 实现 `IDXGIOutputDuplication`：
+
+- `DuplicateOutput1` 把调用方的 `IUnknown` 转成 `ID3D11Device`；
+- 用 `IDXGIOutput::GetDesc` 得到桌面尺寸和旋转；
+- 如果 helper 已启动，优先使用 header 中的实际捕获尺寸；
+- `AcquireNextFrame` 等待新 sequence，复制到 staging buffer，再通过
+  `CreateTexture2D` 创建 `ID3D11Texture2D` 并返回其 `IDXGIResource`；
+- `ReleaseFrame` 清除 acquired 状态。
+
+纹理使用 `DXGI_FORMAT_B8G8R8A8_UNORM`、`D3D11_USAGE_DEFAULT`、
+`D3D11_BIND_SHADER_RESOURCE`。
+
+### 预览 gamma
+
+Livehime 的 OBS 预览是 sRGB framebuffer，但 DXVK 下缺少最后一步编码。补丁
+只对进程名为 `livehime.exe` 且 swapchain 为 1452x886 的情况调用
+`IDXGIVkSwapChain::SetGammaControl`，构造一条标准 sRGB 曲线。
+
+## 为什么不再需要 Wine 侧 shim
+
+旧方案把 Wine 的 duplication 实现单独编成一个 DLL，再让 DXVK 的
+`dxgi.dll` 动态加载它。这样需要：
+
+- 自编译 Wine 并打 duplication 补丁；
+- 修改 PE export 名称，避免与系统 `dxgi.dll` 冲突；
+- 维护 DLL 加载顺序和模块生命周期。
+
+现在 duplication 对象直接存在于 DXVK 内，Wine 保持 stock，加载路径只有
+`dxgi.dll` 一个。
+
+## 调试
+
+```bash
+WINEDEBUG=+loaddll wine livehime.exe
+```
+
+检查 `dxgi.dll` 来自 DXVK、额外的 shim 不再出现；helper 可用
+`strace -e openat` 确认共享内存写入。
