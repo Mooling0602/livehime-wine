@@ -302,6 +302,32 @@ fi
 # portal session without another permission dialog.  Use livehime-helper to
 # inspect, stop or restart it.
 
+# Livehime builds its preview canvas as a layered child window, and Wine gives
+# every layered child an override-redirect X toplevel of its own.  That toplevel
+# follows the Livehime window and always stays above it, while the preview is
+# painted into the parent window, so the stale overlay covers the preview with a
+# black rectangle of exactly the canvas size.  Compositors cannot restack
+# override-redirect windows, so hide those surfaces from a watcher that quits
+# together with the application.
+overlay_hider=${LIVEHIME_OVERLAY_HIDE_BIN:-}
+if [ -z "$overlay_hider" ]; then
+    if [ -x "$script_dir/livehime-overlay-hide" ]; then
+        overlay_hider=$script_dir/livehime-overlay-hide
+    elif command -v livehime-overlay-hide >/dev/null 2>&1; then
+        overlay_hider=$(command -v livehime-overlay-hide)
+    elif [ -x "${HOME:?HOME is not set}/.local/bin/livehime-overlay-hide" ]; then
+        overlay_hider=$HOME/.local/bin/livehime-overlay-hide
+    fi
+fi
+
+if [ "${LIVEHIME_HIDE_OVERLAYS:-1}" != 0 ] && [ -n "${DISPLAY:-}" ] && [ -x "${overlay_hider:-}" ]; then
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$overlay_hider" >>"$log" 2>&1 &
+    else
+        "$overlay_hider" >>"$log" 2>&1 &
+    fi
+fi
+
 if command -v setsid >/dev/null 2>&1; then
     setsid "$helper" >>"$log" 2>&1 &
 elif command -v nohup >/dev/null 2>&1; then

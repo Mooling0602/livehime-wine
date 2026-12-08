@@ -18,6 +18,10 @@ CAPTURE_DEPS := gio-2.0 libpipewire-0.3
 CAPTURE_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(CAPTURE_DEPS) 2>/dev/null)
 CAPTURE_LIBS := $(shell $(PKG_CONFIG) --libs $(CAPTURE_DEPS) 2>/dev/null)
 CAPTURE_BIN := build/capture/bin/livehime-capture
+OVERLAY_DEPS := x11
+OVERLAY_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(OVERLAY_DEPS) 2>/dev/null)
+OVERLAY_LIBS := $(shell $(PKG_CONFIG) --libs $(OVERLAY_DEPS) 2>/dev/null)
+OVERLAY_BIN := build/capture/bin/livehime-overlay-hide
 LAUNCHER := src/runtime/livehime-launch
 LAUNCHER_BIN := build/capture/bin/livehime-launch
 CONTROL := src/runtime/livehime-helper
@@ -32,11 +36,15 @@ TEST_LIBS := -ld3d11 -ldxgi -ldxguid -lole32 -luuid
 
 all: capture
 
-capture: $(CAPTURE_BIN) $(LAUNCHER_BIN) $(CONTROL_BIN)
+capture: $(CAPTURE_BIN) $(OVERLAY_BIN) $(LAUNCHER_BIN) $(CONTROL_BIN)
 
 $(CAPTURE_BIN): src/capture/livehime-capture.c | check-deps
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CAPTURE_CFLAGS) -o $@ $< $(LDFLAGS) $(CAPTURE_LIBS) -lm
+
+$(OVERLAY_BIN): src/runtime/livehime-overlay-hide.c | check-deps
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(OVERLAY_CFLAGS) -o $@ $< $(LDFLAGS) $(OVERLAY_LIBS)
 
 $(LAUNCHER_BIN): $(LAUNCHER)
 	@mkdir -p $(dir $@)
@@ -59,14 +67,19 @@ check-deps:
 		echo "error: missing development files for $(CAPTURE_DEPS)" >&2; \
 		echo "install libpipewire-0.3-dev and libglib2.0-dev (Debian), pipewire and glib2 (Arch), or pipewire-devel and glib2-devel (Fedora)" >&2; \
 		exit 1; }
+	@$(PKG_CONFIG) --exists $(OVERLAY_DEPS) || { \
+		echo "error: missing development files for $(OVERLAY_DEPS)" >&2; \
+		echo "install libx11-dev (Debian), libx11 (Arch), or libX11-devel (Fedora)" >&2; \
+		exit 1; }
 
 check-mingw:
 	@command -v "$(MINGW_CC)" >/dev/null 2>&1 || { \
 		echo "error: $(MINGW_CC) not found; install mingw-w64" >&2; exit 1; }
 
-install: $(CAPTURE_BIN) $(LAUNCHER_BIN) $(CONTROL_BIN)
+install: $(CAPTURE_BIN) $(OVERLAY_BIN) $(LAUNCHER_BIN) $(CONTROL_BIN)
 	install -d "$(DESTDIR)$(BINDIR)"
 	install -m 755 "$(CAPTURE_BIN)" "$(DESTDIR)$(BINDIR)/livehime-capture"
+	install -m 755 "$(OVERLAY_BIN)" "$(DESTDIR)$(BINDIR)/livehime-overlay-hide"
 	install -m 755 "$(LAUNCHER_BIN)" "$(DESTDIR)$(BINDIR)/livehime-launch"
 	install -m 755 "$(CONTROL_BIN)" "$(DESTDIR)$(BINDIR)/livehime-helper"
 

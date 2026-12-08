@@ -27,6 +27,11 @@ if [ -e "$bindir/livehime-capture" ]; then
     echo "removed helper: $bindir/livehime-capture"
     removed=1
 fi
+if [ -e "$bindir/livehime-overlay-hide" ]; then
+    rm -f "$bindir/livehime-overlay-hide"
+    echo "removed overlay watcher: $bindir/livehime-overlay-hide"
+    removed=1
+fi
 if [ -e "$bindir/livehime-helper" ]; then
     rm -f "$bindir/livehime-helper"
     echo "removed control command: $bindir/livehime-helper"

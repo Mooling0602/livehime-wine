@@ -14,6 +14,14 @@ portal 的每个请求最多等待 120 秒：方法调用和 `Response` 信号�
 
 helper 不跟踪 `livehime.exe`：启动后它一直在后台运行，只有 `SIGTERM`/`SIGINT`、`livehime-helper stop` 或 PipeWire 报错才会结束。应用退出后 portal 会话、PipeWire 流和共享内存都保留着，重新打开 Livehime 不需要再次授权屏幕共享；最后一个 DXVK 客户端退出后 duplication 会返回 `DXGI_ERROR_WAIT_TIMEOUT`，这是预期行为。Wine 的启动进程在应用就绪后就退出，所以 helper 也不能按父进程判断生命周期。
 
+### livehime-overlay-hide
+
+预览遮罩清理器，由 launcher 在启动 Livehime 的同时拉起，连的是 Wine 实际使用的 `DISPLAY`（satellite 模式下就是 satellite 自己的 display）。它订阅根窗口的 `SubstructureNotifyMask`，每来一个 `MapNotify` 以及每两秒一次的全量扫描都会检查根窗口的子窗：`override_redirect` 为真、`WM_CLASS` 是 `livehime.exe`、设了 `WM_TRANSIENT_FOR`、并且恰好只有一个同尺寸且非 override-redirect 子窗的顶层会被 unmap。
+
+这个形状对应 Wine 给 Livehime 的 `WS_EX_LAYERED` 子窗（`ViewsNativeControlContainer`，即预览画布）单独开的 X 顶层：应用把画面画进父窗口，那块顶层始终空着，于是以纯黑的样子跟着窗口走并永远压在它上面，override-redirect 又让合成器无法重新排列。弹出菜单、提示框一类窗口没有这种被包裹的子窗，因此不会命中。unmap 只改 X 侧状态，Win32 那边窗口依旧可见，应用不受影响。
+
+程序用 `$XDG_RUNTIME_DIR/livehime-capture/overlay-hide.lock` 的 `flock` 保证单实例，扫描到 `argv[0]` 为 `livehime.exe` 的进程消失三秒后退出，启动后五分钟内没出现过该进程也会退出；日志和 helper 共用一份文件。
+
 ### livehime-helper
 
 控制命令，负责启动、停止和检查 helper，列出 `livehime.exe` 与 `bililive_browser.exe` 进程（附 `DISPLAY` 和 CEF 的 `--type=`），关闭应用，以及清除 CEF 缓存。它通过扫描 `/proc/*/exe` 识别 helper 进程，通过 `argv[0]` 识别应用进程；缓存路径按 `$WINEPREFIX` 下的 `drive_c/users/*/AppData/Local/bililive/User Data/Browser Cache *` 查找，只删除其中的 `GPUCache`、`Cache`、`Code Cache`、`ShaderCache`、`GrShaderCache`，不动登录态和场景配置。

@@ -119,6 +119,12 @@ livehime-helper clear-cache
 
 本项目的链路只走 DXGI 桌面复制：helper 把 PipeWire 帧写进共享内存，DXVK 的 `dxgi.dll` 实现 `IDXGIOutputDuplication` 提供帧，只有捕获方式为「DXGI 桌面复制」时 OBS 才会调用 `DuplicateOutput`。在 `显示器` 源属性里把捕获方式改成「DXGI 桌面复制」即可；应用关闭后，场景文件里 `monitor_capture` 源的 `"method"` 是 `0` 表示自动、`1` 表示 DXGI、`2` 表示 WGC，也可以直接改成 `1`。新建显示器源或把方式改回「自动」会再次黑屏。
 
+### 预览上的黑块
+
+预览画布的位置会浮着一块和画布同尺寸的黑矩形，它跟着窗口移动，始终压在最前面，切换工作区也不会消失；把窗口拖进合成器的 overview 反而能看到预览。原因是 Livehime 把预览画布做成了 `WS_EX_LAYERED` 子窗口（类名 `ViewsNativeControlContainer`），Wine 会给这种子窗口单独开一个 override-redirect 的 X 顶层，并把它标成主窗口的 transient；应用只往父窗口画预览，那块顶层一直空着，于是以纯黑的样子正好盖住预览。它不受窗口管理器管理，合成器没法把它压到下面，每次重建画布还会多开一个，重启后越积越多。
+
+`livehime-launch` 会在启动 Livehime 的同时拉起 `livehime-overlay-hide`：它连上 Wine 实际使用的 X display，把「override-redirect + `WM_CLASS` 为 `livehime.exe` + 设了 `WM_TRANSIENT_FOR` + 恰好有一个同尺寸非 override-redirect 子窗」的顶层 unmap 掉，Livehime 退出后自己结束。弹出菜单和提示框没有那样的子窗，不会被误伤。日志追加到 helper 日志，能看到 `livehime-overlay-hide: hid overlay 0x... WxH`。`LIVEHIME_HIDE_OVERLAYS=0` 关闭这一步，`LIVEHIME_OVERLAY_HIDE_BIN` 指定二进制路径。
+
 ### 平铺式合成器
 
 wlroots 系的平铺合成器（sway、Hyprland 等）自带的 Xwayland 会裁掉 Wine 的 offscreen swapchain 呈现，Livehime 主窗口整片发黑，CEF 界面一帧都不出。launcher 在这种环境下会单独启动一台 `xwayland-satellite`，用它分配到的 display 运行 Wine；display 号和 pid 记录在 `$XDG_RUNTIME_DIR/livehime-wine/satellite`，下次启动复用同一台服务器，不占用固定编号。Umbriel 是例外：它自己的 Xwayland 能正常呈现 Livehime，并排启动的 satellite 反而一帧画面都交不出来，所以 launcher 在 Umbriel 下直接用会话显示。
@@ -140,7 +146,7 @@ satellite 会把 Wine 的每个子表面提升成独立 Wayland 顶层，Livehim
 ## 目录
 
 - `src/capture/`：PipeWire helper
-- `src/runtime/`：自动拉起 helper 的 launcher，以及 `livehime-helper` 控制命令
+- `src/runtime/`：自动拉起 helper 的 launcher、隐藏预览遮罩的 `livehime-overlay-hide`，以及 `livehime-helper` 控制命令
 - `patches/dxvk/`：DXVK 直连 duplication 与预览 gamma 补丁
 - `nix/`、`default.nix`、`flake.nix`：构建描述
 - `Makefile`、`scripts/build-dxvk.sh`：非 NixOS 构建入口
@@ -156,7 +162,7 @@ satellite 会把 Wine 的每个子表面提升成独立 Wayland 顶层，Livehim
 - 预览 gamma 只覆盖 `livehime.exe` 的 scRGB 预览画布；若 Livehime 改用其他格式呈现预览，需要同步补丁里的格式判断。
 - helper 退出后，DXVK 的 duplication 会返回 `DXGI_ERROR_WAIT_TIMEOUT`。
 - 非 NixOS 构建脚本只生成 64 位 DXVK，不支持 32 位 Livehime。
-- 多余顶层的清理目前只实现为 Umbriel IPC；其他合成器上如果仍有黑块，需要手动关掉那些无标题的 `livehime.exe` 顶层。
+- satellite 遗留的无标题顶层只在下次启动时清理；`livehime-overlay-hide` 只处理应用运行期间出现的遮罩。
 
 ## 许可证
 
