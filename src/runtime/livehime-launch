@@ -68,7 +68,7 @@ proc_argv0() {
     printf '%s\n' "$name"
 }
 
-livehime_app_running() {
+livehime_app_pids() {
     local entry pid name
     for entry in /proc/[0-9]*; do
         pid=${entry#/proc/}
@@ -77,9 +77,34 @@ livehime_app_running() {
         name=${name##*\\}
         name=${name##*/}
         name=${name,,}
-        [ "$name" = "livehime.exe" ] && return 0
+        case $name in
+            livehime.exe|bililive_browser.exe)
+                printf '%s\n' "$pid"
+                ;;
+        esac
     done
-    return 1
+}
+
+livehime_app_running() {
+    [ -n "$(livehime_app_pids)" ]
+}
+
+# A Livehime process that never opens its window is stuck; stop it so the fresh
+# launch below does not have to share the CEF profile with it.
+livehime_stop_stuck() {
+    local pids pid attempt
+    pids=$(livehime_app_pids)
+    [ -n "$pids" ] || return 0
+    for pid in $pids; do
+        kill "$pid" 2>/dev/null || true
+    done
+    for attempt in $(seq 1 50); do
+        [ -z "$(livehime_app_pids)" ] && return 0
+        sleep 0.2
+    done
+    for pid in $(livehime_app_pids); do
+        kill -KILL "$pid" 2>/dev/null || true
+    done
 }
 
 if [ "${LIVEHIME_REUSE_RUNNING:-1}" != 0 ] \
@@ -139,6 +164,10 @@ print(titled[0].get("id", "") if titled else "")
 ' 2>/dev/null)
             [ -n "$livehime_window_id" ] && break
         done
+    fi
+    if [ -z "$livehime_window_id" ] && livehime_app_running; then
+        echo "livehime-launch: stopping a Livehime instance that never opened a window" >&2
+        livehime_stop_stuck
     fi
     if [ -n "$livehime_window_id" ] && livehime_app_running; then
         umbriel msg window-focus "$livehime_window_id" >/dev/null 2>&1 || true
@@ -232,31 +261,18 @@ if [ -n "$satellite_display" ]; then
     # the native Wayland driver is not able to host its CEF user interface yet.
     unset WAYLAND_DISPLAY
 
-    # xwayland-satellite promotes every Wine child surface to a Wayland toplevel,
-    # which leaves untitled black windows above the preview.  Close them while
-    # Livehime builds its window tree; the compositor IPC is best effort.
-    livehime_close_stray_windows() {
-        local log=$1 attempt id ids empty_rounds=0
-        {
-            echo "$(date +%H:%M:%S) watching for stray livehime toplevels"
-            # Wait for the application window, which is the only titled one.
-            for attempt in $(seq 1 180); do
-                umbriel windows --json 2>/dev/null | python3 -c '
-import json, sys
-
-try:
-    windows = json.load(sys.stdin)
-except Exception:
-    sys.exit(1)
-
-sys.exit(0 if any(w.get("app_id") == "livehime.exe" and w.get("title") for w in windows) else 1)
-' && break
-                sleep 1
-            done
-            # The strays appear while the window tree is built, often well after
-            # the first titled window, so keep watching while the window exists.
-            for attempt in $(seq 1 180); do
-                ids=$(umbriel windows --json 2>/dev/null | python3 -c '
+    # xwayland-satellite promotes every Wine child surface to a Wayland toplevel
+    # and leaves those toplevels behind when Livehime exits; on the next start
+    # they cover the preview as untitled black windows.  Close the leftovers
+    # before the application starts, so the new instance's own windows are never
+    # touched: closing those makes Livehime shut down cleanly by itself.
+    if [ "${LIVEHIME_SATELLITE_WINDOWS:-auto}" != off ] \
+            && command -v umbriel >/dev/null 2>&1 \
+            && command -v python3 >/dev/null 2>&1; then
+        livehime_leftovers=$(env \
+            ${livehime_compositor_display:+WAYLAND_DISPLAY="$livehime_compositor_display"} \
+            ${livehime_compositor_socket:+UMBRIEL_SOCKET="$livehime_compositor_socket"} \
+            umbriel windows --json 2>/dev/null | python3 -c '
 import json, sys
 
 try:
@@ -268,35 +284,11 @@ for window in windows:
     if window.get("app_id") == "livehime.exe" and not window.get("title"):
         print(window.get("id", ""))
 ' 2>/dev/null)
-                if [ -z "$ids" ]; then
-                    empty_rounds=$((empty_rounds + 1))
-                    # The startup strays can show up a minute into the session,
-                    # so stay quiet for 20 rounds but never leave before 90.
-                    if [ "$empty_rounds" -ge 20 ] && [ "$attempt" -ge 90 ]; then
-                        break
-                    fi
-                    sleep 1
-                    continue
-                fi
-                empty_rounds=0
-                for id in $ids; do
-                    umbriel msg window-close "$id" >/dev/null 2>&1 || true
-                    echo "$(date +%H:%M:%S) closed $id"
-                done
-                sleep 1
-            done
-            echo "$(date +%H:%M:%S) stopped watching for stray livehime toplevels"
-        } >>"$log" 2>&1
-    }
-
-    if [ "${LIVEHIME_SATELLITE_WINDOWS:-auto}" != off ] \
-            && command -v umbriel >/dev/null 2>&1 \
-            && command -v python3 >/dev/null 2>&1; then
-        setsid env \
-            ${livehime_compositor_display:+WAYLAND_DISPLAY="$livehime_compositor_display"} \
-            ${livehime_compositor_socket:+UMBRIEL_SOCKET="$livehime_compositor_socket"} \
-            bash -c "$(declare -f livehime_close_stray_windows)
-livehime_close_stray_windows '$satellite_state/stray-windows.log'" &
+        for livehime_id in $livehime_leftovers; do
+            umbriel msg window-close "$livehime_id" >/dev/null 2>&1 || true
+            echo "$(date +%H:%M:%S) closed leftover toplevel $livehime_id" \
+                >>"$satellite_state/stray-windows.log"
+        done
     fi
 fi
 

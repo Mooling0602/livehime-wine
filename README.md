@@ -123,7 +123,7 @@ livehime-helper clear-cache
 
 wlroots 系的平铺合成器（Umbriel、sway、Hyprland 等）自带的 Xwayland 会裁掉 Wine 的 offscreen swapchain 呈现，Livehime 主窗口整片发黑，CEF 界面一帧都不出。launcher 在这种环境下会单独启动一台 `xwayland-satellite`，用它分配到的 display 运行 Wine；display 号和 pid 记录在 `$XDG_RUNTIME_DIR/livehime-wine/satellite`，下次启动复用同一台服务器，不占用固定编号。
 
-satellite 会把 Wine 的每个子表面提升成独立 Wayland 顶层，其中一块盖在预览画布上，看起来像整个窗口发黑。launcher 在应用窗口出现后连上 Umbriel 的 IPC（端点取自 `WAYLAND_DISPLAY` 或 `UMBRIEL_SOCKET`，两者都没有时退回 `$XDG_RUNTIME_DIR/umbriel-wayland-0.sock`），随后持续关掉这些无标题顶层，过程写入 `$XDG_RUNTIME_DIR/livehime-wine/stray-windows.log`。桌面入口可以安全地重复点击：launcher 发现 Livehime 已经在运行，就只清理多余顶层并把主窗口提到前面，不再开第二个实例；两个实例会争用 CEF profile，界面同样会发黑。`LIVEHIME_REUSE_RUNNING=0` 关闭这个复用行为。
+satellite 会把 Wine 的每个子表面提升成独立 Wayland 顶层，Livehime 退出后这些顶层不会跟着消失，下次启动时就会以无标题黑窗的形式盖在预览画布上。launcher 在启动新实例之前连上 Umbriel 的 IPC（端点取自 `WAYLAND_DISPLAY` 或 `UMBRIEL_SOCKET`，两者都没有时退回 `$XDG_RUNTIME_DIR/umbriel-wayland-0.sock`），把上一次遗留的无标题顶层关掉，过程写入 `$XDG_RUNTIME_DIR/livehime-wine/stray-windows.log`；新实例自己的窗口不会被动到，否则会直接把应用关掉。桌面入口可以安全地重复点击：launcher 发现 Livehime 已经在运行，就清理遗留顶层并把主窗口提到前面，不再开第二个实例；如果进程在但没有窗口，会先等它加载，等不到就把它停掉再重新启动。`LIVEHIME_REUSE_RUNNING=0` 关闭复用行为。
 
 已经有正常呈现的桌面不需要这一步：KDE Plasma 与 GNOME 自带的 Xwayland 正常，niri 从 25.08 起默认就用 `xwayland-satellite`（launcher 看到 `NIRI_SOCKET` 且已经导出 `DISPLAY` 时直接跳过），这两种情况下 launcher 不做任何改动。`LIVEHIME_SATELLITE=on|off` 可以强制开关，`LIVEHIME_SATELLITE_BIN` 指定 satellite 二进制，`LIVEHIME_SATELLITE_WINDOWS=off` 跳过多余顶层的清理。
 
