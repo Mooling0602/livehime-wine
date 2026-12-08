@@ -71,6 +71,12 @@ satellite_wanted() {
             return 1
             ;;
     esac
+
+    # niri runs xwayland-satellite itself since 25.08 and already exports its
+    # display, so another server would only duplicate it.
+    if [ -n "${NIRI_SOCKET:-}" ] && [ -n "${DISPLAY:-}" ]; then
+        return 1
+    fi
     return 0
 }
 
