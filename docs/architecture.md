@@ -23,7 +23,8 @@ portal 的每个请求最多等待 120 秒：方法调用和 `Response` 信号�
 预算，超时后打印错误并结束，不会无限挂住。
 
 `livehime-launch` 设置 `LIVEHIME_CAPTURE_FOLLOW=1`。helper 每秒扫描
-`/proc`，匹配命令行含 `livehime.exe`、不带 `--livehime-type=` 的进程；
+`/proc`，匹配 `argv[0]` 以 `livehime.exe` 结尾、且参数里不带
+`--livehime-type=` 的进程；
 连续 5 秒找不到就把 header 的 `magic` 清零并退出，portal 会话和 PipeWire
 流随之结束。启动后 120 秒内一次都没看到该进程也会退出，避免残留。
 
