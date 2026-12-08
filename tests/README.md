@@ -32,6 +32,4 @@ livehime-capture &
 WINEPREFIX=$HOME/.wine wine ./dxgi-obs-test.exe
 ```
 
-`dxgi-obs-test` 会打印 duplication 尺寸和成功帧数；如果 helper 未运行，
-会全部是 `DXGI_ERROR_WAIT_TIMEOUT`。改变屏幕分辨率后重跑，尺寸应随之更新，
-不再出现持续的 `DXGI_ERROR_WAIT_TIMEOUT`。
+`dxgi-obs-test` 会打印 duplication 尺寸和成功帧数；如果 helper 未运行，会全部是 `DXGI_ERROR_WAIT_TIMEOUT`。改变屏幕分辨率后重跑，尺寸应随之更新，不再出现持续的 `DXGI_ERROR_WAIT_TIMEOUT`。

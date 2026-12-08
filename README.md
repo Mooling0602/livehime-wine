@@ -1,15 +1,10 @@
 # Livehime Wine capture
 
-让哔哩哔哩直播姬（Livehime）在 Linux/Wine 下使用 PipeWire 捕获桌面，
-同时保留它的预览和直播编码链路。
+让哔哩哔哩直播姬（Livehime）在 Linux/Wine 下使用 PipeWire 捕获桌面，同时保留它的预览和直播编码链路。
 
-这个仓库只包含自己的 helper、DXVK 补丁和构建/安装描述，不携带 Wine、DXVK
-或其他上游项目的完整源码。DXVK 源码由 nixpkgs 或构建脚本从上游固定 tag
-临时提供，仓库只应用 `patches/dxvk/` 下的补丁。
+这个仓库只包含自己的 helper、DXVK 补丁和构建/安装描述，不携带 Wine、DXVK 或其他上游项目的完整源码。DXVK 源码由 nixpkgs 或构建脚本从上游固定 tag 临时提供，仓库只应用 `patches/dxvk/` 下的补丁。
 
-没有 Nix 的 Arch、Debian/Ubuntu、Fedora 等发行版请直接看
-[非 NixOS 使用指南](docs/non-nixos.md)。Nix 仍然可用，两条路径输出相同的
-目录布局。
+没有 Nix 的 Arch、Debian/Ubuntu、Fedora 等发行版请直接看 [非 NixOS 使用指南](docs/non-nixos.md)。Nix 仍然可用，两条路径输出相同的目录布局。
 
 ## 原理
 
@@ -29,10 +24,8 @@ flowchart LR
 ```
 
 1. helper 从 PipeWire 取一帧 BGRA 画面，写入共享内存；
-2. 打过补丁的 DXVK `dxgi.dll` 在 `IDXGIOutput::DuplicateOutput1` 中直接
-   创建 `IDXGIOutputDuplication` 实现；
-3. `AcquireNextFrame` 读取共享内存，复制到调用方 D3D11 设备的纹理，
-   交给 Livehime 的 OBS 采集链路；
+2. 打过补丁的 DXVK `dxgi.dll` 在 `IDXGIOutput::DuplicateOutput1` 中直接创建 `IDXGIOutputDuplication` 实现；
+3. `AcquireNextFrame` 读取共享内存，复制到调用方 D3D11 设备的纹理，交给 Livehime 的 OBS 采集链路；
 4. 不再需要 Wine 侧 duplication 补丁或额外的 DLL shim。
 
 ## 依赖
@@ -52,12 +45,9 @@ make -j"$(nproc)"
 ./scripts/build-dxvk.sh
 ```
 
-结果分别在 `build/capture/bin/livehime-capture` 和 `build/dxvk/bin/`。
-依赖和发行版命令见 [docs/non-nixos.md](docs/non-nixos.md)。
+结果分别在 `build/capture/bin/livehime-capture` 和 `build/dxvk/bin/`。依赖和发行版命令见 [docs/non-nixos.md](docs/non-nixos.md)。
 
-DXGI 测试程序用 `make tests` 构建（需要 mingw-w64），输出在
-`build/tests/*.exe`；Nix 下用 `nix build -f default.nix livehime-tests`
-交叉编译，不需要本机 mingw。
+DXGI 测试程序用 `make tests` 构建（需要 mingw-w64），输出在 `build/tests/*.exe`；Nix 下用 `nix build -f default.nix livehime-tests` 交叉编译，不需要本机 mingw。
 
 使用 flake：
 
@@ -74,8 +64,7 @@ nix build -f default.nix dxvk-livehime --out-link result-dxvk
 nix build -f default.nix livehime-tests --out-link result-tests
 ```
 
-`result-capture/bin/` 下有 `livehime-capture` 和 `livehime-launch`；
-`result-dxvk/bin/dxgi.dll` 是 DXVK 输出。
+`result-capture/bin/` 下有 `livehime-capture` 和 `livehime-launch`；`result-dxvk/bin/dxgi.dll` 是 DXVK 输出。
 
 ## 安装
 
@@ -87,39 +76,17 @@ nix build -f default.nix livehime-tests --out-link result-tests
 ./scripts/install.sh result-dxvk result-capture
 ```
 
-脚本会把 helper 安装到 `~/.local/bin`（可用 `LIVEHIME_BIN_DIR` 覆盖），把
-DXVK 的 DLL 安装到当前 `WINEPREFIX`，并清理旧方案遗留的 shim。安装前会
-把原有 DLL 备份到 `system32/.livehime-backup`。恢复请用
-`scripts/uninstall.sh`，见非 NixOS 指南。
+脚本会把 helper 安装到 `~/.local/bin`（可用 `LIVEHIME_BIN_DIR` 覆盖），把 DXVK 的 DLL 安装到当前 `WINEPREFIX`，并清理旧方案遗留的 shim。安装前会把原有 DLL 备份到 `system32/.livehime-backup`。恢复请用 `scripts/uninstall.sh`，见非 NixOS 指南。
 
-脚本还会安装 `livehime-launch`，并根据 Wine 生成的 Livehime 入口新建一个
-独立的「哔哩哔哩直播姬（PipeWire 显示器捕获）」入口，`Exec` 前加
-`livehime-launch`。原「哔哩哔哩直播姬」入口保持不变；两个入口按名称区分，
-卸载只移除新建的入口。若当时还没有 Wine 桌面入口，脚本会提示，启动一次
-Livehime 后再运行安装即可。
+脚本还会安装 `livehime-launch`，并根据 Wine 生成的 Livehime 入口新建一个独立的「哔哩哔哩直播姬（PipeWire 显示器捕获）」入口，`Exec` 前加 `livehime-launch`。原「哔哩哔哩直播姬」入口保持不变；两个入口按名称区分，卸载只移除新建的入口。若当时还没有 Wine 桌面入口，脚本会提示，启动一次 Livehime 后再运行安装即可。
 
-安装器和卸载器都可以重复执行：重复安装不会重复备份或生成入口，重复卸载
-只删除已经存在的文件；原 Wine 入口始终不被改写。
+安装器和卸载器都可以重复执行：重复安装不会重复备份或生成入口，重复卸载只删除已经存在的文件；原 Wine 入口始终不被改写。
 
 ## 运行
 
-从应用菜单打开「哔哩哔哩直播姬（PipeWire 显示器捕获）」。`livehime-launch` 会先
-启动 helper，再执行原来的 Wine 命令；helper 已在运行时不会重复启动。
-helper 的日志在 `~/.local/state/livehime-capture/helper.log`，portal 选择
-屏幕的对话框会由 helper 弹出。捕获分辨率变化时 helper 会随 PipeWire 的格式
-更新尺寸，DXVK 侧按新尺寸重建纹理，不需要重启。
-Livehime 退出后 helper 也会跟着结束：launcher 设置 `LIVEHIME_CAPTURE_FOLLOW=1`，
-helper 跟踪 `livehime.exe` 进程，消失 5 秒后退出。不能按父进程判断——Wine 的
-启动进程在应用就绪后就会退出。下次启动会用保存的 restore token 恢复上次
-共享的屏幕。
+从应用菜单打开「哔哩哔哩直播姬（PipeWire 显示器捕获）」。`livehime-launch` 会先启动 helper，再执行原来的 Wine 命令；helper 已在运行时不会重复启动。helper 的日志在 `~/.local/state/livehime-capture/helper.log`，portal 选择屏幕的对话框会由 helper 弹出。捕获分辨率变化时 helper 会随 PipeWire 的格式更新尺寸，DXVK 侧按新尺寸重建纹理，不需要重启。Livehime 退出后 helper 也会跟着结束：launcher 设置 `LIVEHIME_CAPTURE_FOLLOW=1`，helper 跟踪 `livehime.exe` 进程，消失 5 秒后退出。不能按父进程判断——Wine 的启动进程在应用就绪后就会退出。下次启动会用保存的 restore token 恢复上次共享的屏幕。
 
-Livehime 退出时偶尔只完成自己的收尾（界面消失、日志写下
-`--- Application Exit ---`），`livehime.exe` 进程却一直挂着，helper 会一直等。
-launcher 因此把应用日志路径通过 `LIVEHIME_CAPTURE_EXIT_LOG` 传给 helper：
-日志里出现新的退出标记后，helper 等 10 秒，如果进程还在就结束残留的
-`livehime.exe` 再停止捕获。正常退出仍然走进程消失那条路径。
-原「哔哩哔哩直播姬」入口仍然保留，适合手动启动 helper 后使用；手动运行的
-helper 不跟随任何进程，用 `Ctrl+C` 或 `pkill -TERM livehime-capture` 结束。
+Livehime 退出时偶尔只完成自己的收尾（界面消失、日志写下 `--- Application Exit ---`），`livehime.exe` 进程却一直挂着，helper 会一直等。launcher 因此把应用日志路径通过 `LIVEHIME_CAPTURE_EXIT_LOG` 传给 helper：日志里出现新的退出标记后，helper 等 10 秒，如果进程还在就结束残留的 `livehime.exe` 再停止捕获。正常退出仍然走进程消失那条路径。原「哔哩哔哩直播姬」入口仍然保留，适合手动启动 helper 后使用；手动运行的 helper 不跟随任何进程，用 `Ctrl+C` 或 `pkill -TERM livehime-capture` 结束。
 
 也可以继续手动启动 helper（例如排查问题时）：
 
@@ -127,41 +94,21 @@ helper 不跟随任何进程，用 `Ctrl+C` 或 `pkill -TERM livehime-capture` �
 livehime-capture
 ```
 
-然后直接用原菜单入口或命令行启动 Livehime；launcher 会检测到已有实例。
-设置 `LIVEHIME_CAPTURE_BIN` 可以覆盖 helper 路径，
-`LIVEHIME_CAPTURE_LOG` 可以覆盖日志路径。
-helper 始终输出 raw BGRA，颜色编码由预览侧的 gamma 补丁负责。
+然后直接用原菜单入口或命令行启动 Livehime；launcher 会检测到已有实例。设置 `LIVEHIME_CAPTURE_BIN` 可以覆盖 helper 路径，`LIVEHIME_CAPTURE_LOG` 可以覆盖日志路径。helper 始终输出 raw BGRA，颜色编码由预览侧的 gamma 补丁负责。
 
 ### 平铺式合成器
 
-wlroots 系的平铺合成器（Umbriel、sway、Hyprland 等）自带的 Xwayland 会裁掉
-Wine 的 offscreen swapchain 呈现，Livehime 主窗口整片发黑，CEF 界面一帧都不出。
-launcher 在这种环境下会单独启动一台 `xwayland-satellite`，用它分配到的
-display 运行 Wine；display 号和 pid 记录在
-`$XDG_RUNTIME_DIR/livehime-wine/satellite`，下次启动复用同一台服务器，
-不占用固定编号。
+wlroots 系的平铺合成器（Umbriel、sway、Hyprland 等）自带的 Xwayland 会裁掉 Wine 的 offscreen swapchain 呈现，Livehime 主窗口整片发黑，CEF 界面一帧都不出。launcher 在这种环境下会单独启动一台 `xwayland-satellite`，用它分配到的 display 运行 Wine；display 号和 pid 记录在 `$XDG_RUNTIME_DIR/livehime-wine/satellite`，下次启动复用同一台服务器，不占用固定编号。
 
-satellite 会把 Wine 的每个子表面提升成独立 Wayland 顶层，其中一块盖在预览
-画布上。launcher 在应用窗口出现后通过 Umbriel 的 IPC 关掉这些无标题顶层，
-结果写入 `$XDG_RUNTIME_DIR/livehime-wine/stray-windows.log`。
+satellite 会把 Wine 的每个子表面提升成独立 Wayland 顶层，其中一块盖在预览画布上。launcher 在应用窗口出现后通过 Umbriel 的 IPC 关掉这些无标题顶层，结果写入 `$XDG_RUNTIME_DIR/livehime-wine/stray-windows.log`。
 
-已经有正常呈现的桌面不需要这一步：KDE Plasma 与 GNOME 自带的 Xwayland 正常，
-niri 从 25.08 起默认就用 `xwayland-satellite`（launcher 看到 `NIRI_SOCKET`
-且已经导出 `DISPLAY` 时直接跳过），这两种情况下 launcher 不做任何改动。
-`LIVEHIME_SATELLITE=on|off` 可以强制开关，
-`LIVEHIME_SATELLITE_BIN` 指定 satellite 二进制，
-`LIVEHIME_SATELLITE_WINDOWS=off` 跳过多余顶层的清理。
+已经有正常呈现的桌面不需要这一步：KDE Plasma 与 GNOME 自带的 Xwayland 正常，niri 从 25.08 起默认就用 `xwayland-satellite`（launcher 看到 `NIRI_SOCKET` 且已经导出 `DISPLAY` 时直接跳过），这两种情况下 launcher 不做任何改动。`LIVEHIME_SATELLITE=on|off` 可以强制开关，`LIVEHIME_SATELLITE_BIN` 指定 satellite 二进制，`LIVEHIME_SATELLITE_WINDOWS=off` 跳过多余顶层的清理。
 
 ## 预览 gamma
 
-`0002-obs-preview-gamma.patch` 只对 `livehime.exe` 的 scRGB
-（`R16G16B16A16_FLOAT`）预览画布 swapchain 应用 sRGB gamma，用于补偿 DXVK
-下缺失的最终编码。CEF 界面用的 8-bit UNORM swapchain 保持不动，否则整个界面
-会被提亮发白；直播和采集纹理同样不受影响。
+`0002-obs-preview-gamma.patch` 只对 `livehime.exe` 的 scRGB （`R16G16B16A16_FLOAT`）预览画布 swapchain 应用 sRGB gamma，用于补偿 DXVK 下缺失的最终编码。CEF 界面用的 8-bit UNORM swapchain 保持不动，否则整个界面会被提亮发白；直播和采集纹理同样不受影响。
 
-条件按 swapchain 格式而不是窗口尺寸判断，所以 Livehime 改变窗口大小或切换
-布局后依然生效。`DXVK_LIVEHIME_GAMMA=0` 关闭补偿，`=all` 会强制应用到所有
-swapchain（仅用于排查）。
+条件按 swapchain 格式而不是窗口尺寸判断，所以 Livehime 改变窗口大小或切换布局后依然生效。`DXVK_LIVEHIME_GAMMA=0` 关闭补偿，`=all` 会强制应用到所有 swapchain（仅用于排查）。
 
 ## 目录
 
@@ -179,14 +126,11 @@ swapchain（仅用于排查）。
 
 - 当前按单显示器、单 helper 设计；多显示器需要额外路由。
 - `GetFramePointerShape` / `MapDesktopSurface` 未实现，返回空或 unsupported。
-- 预览 gamma 只覆盖 `livehime.exe` 的 scRGB 预览画布；若 Livehime 改用其他
-  格式呈现预览，需要同步补丁里的格式判断。
+- 预览 gamma 只覆盖 `livehime.exe` 的 scRGB 预览画布；若 Livehime 改用其他格式呈现预览，需要同步补丁里的格式判断。
 - helper 退出后，DXVK 的 duplication 会返回 `DXGI_ERROR_WAIT_TIMEOUT`。
 - 非 NixOS 构建脚本只生成 64 位 DXVK，不支持 32 位 Livehime。
-- 多余顶层的清理目前只实现为 Umbriel IPC；其他合成器上如果仍有黑块，需要
-  手动关掉那些无标题的 `livehime.exe` 顶层。
+- 多余顶层的清理目前只实现为 Umbriel IPC；其他合成器上如果仍有黑块，需要手动关掉那些无标题的 `livehime.exe` 顶层。
 
 ## 许可证
 
-本仓库自有代码使用 MIT。补丁作用于 DXVK（zlib），分发时请同时遵守 DXVK
-的许可证。
+本仓库自有代码使用 MIT。补丁作用于 DXVK（zlib），分发时请同时遵守 DXVK 的许可证。
