@@ -56,10 +56,10 @@ index 8814f5c..faf93ec 100644
  
 diff --git a/src/dxgi/dxgi_output_duplication.c b/src/dxgi/dxgi_output_duplication.c
 new file mode 100644
-index 0000000..e344cc4
+index 0000000..a09cd40
 --- /dev/null
 +++ b/src/dxgi/dxgi_output_duplication.c
-@@ -0,0 +1,460 @@
+@@ -0,0 +1,518 @@
 +/*
 + * DXGI output duplication for the Livehime Wine capture path.
 + *
@@ -94,8 +94,18 @@ index 0000000..e344cc4
 +    uint32_t format;
 +    volatile uint32_t sequence;
 +    uint32_t frame_size;
++    /* CLOCK_MONOTONIC nanoseconds at publish time. */
 +    uint64_t timestamp;
++    /* Negotiated frame rate of the capture stream; 0/0 when unknown. */
++    uint32_t refresh_num;
++    uint32_t refresh_den;
 +} LhFrameHeader;
++
++/* Oldest header layout this build understands.  Helpers may append optional
++ * fields, so the reader uses header_size as the pixel data offset instead of
++ * sizeof(LhFrameHeader); that keeps a new dxgi.dll working with the helper
++ * that is already running. */
++#define LH_HEADER_V1_SIZE ((uint32_t)offsetof(LhFrameHeader, refresh_num))
 +
 +typedef struct LhDuplication {
 +    IDXGIOutputDuplication iface;
@@ -108,6 +118,7 @@ index 0000000..e344cc4
 +    const LhFrameHeader *frame;
 +    SIZE_T map_size;
 +    BYTE *pixels;
++    SIZE_T pixels_size;
 +    uint32_t last_sequence;
 +    BOOL held;
 +} LhDuplication;
@@ -145,7 +156,7 @@ index 0000000..e344cc4
 +    if (file == INVALID_HANDLE_VALUE)
 +        return FALSE;
 +
-+    if (!GetFileSizeEx(file, &size) || size.QuadPart < (LONGLONG)sizeof(LhFrameHeader)) {
++    if (!GetFileSizeEx(file, &size) || size.QuadPart < (LONGLONG)LH_HEADER_V1_SIZE) {
 +        CloseHandle(file);
 +        return FALSE;
 +    }
@@ -174,7 +185,7 @@ index 0000000..e344cc4
 +{
 +    const LhFrameHeader *h = dup->frame;
 +
-+    if (!h || h->magic != LH_MAGIC || h->header_size < sizeof(LhFrameHeader))
++    if (!h || h->magic != LH_MAGIC || h->header_size < LH_HEADER_V1_SIZE)
 +        return FALSE;
 +    if (!h->width || !h->height || h->width > 16384 || h->height > 16384)
 +        return FALSE;
@@ -182,9 +193,47 @@ index 0000000..e344cc4
 +        return FALSE;
 +    if (h->frame_size < (uint64_t)h->stride * h->height)
 +        return FALSE;
-+    if (dup->map_size < sizeof(LhFrameHeader) + (SIZE_T)h->frame_size)
++    if (dup->map_size < h->header_size + (SIZE_T)h->frame_size)
 +        return FALSE;
 +    return TRUE;
++}
++
++static BOOL lh_ensure_pixels(LhDuplication *dup, uint32_t width, uint32_t height)
++{
++    SIZE_T required = (SIZE_T)width * height * 4;
++    BYTE *pixels;
++
++    if (!width || !height || width > 16384 || height > 16384)
++        return FALSE;
++    if (dup->pixels && dup->pixels_size >= required)
++        return TRUE;
++
++    pixels = (BYTE *)realloc(dup->pixels, required);
++    if (!pixels)
++        return FALSE;
++
++    dup->pixels = pixels;
++    dup->pixels_size = required;
++    return TRUE;
++}
++
++static void lh_update_mode(LhDuplication *dup)
++{
++    uint32_t num = 60;
++    uint32_t den = 1;
++
++    if (dup->frame) {
++        dup->desc.ModeDesc.Width = dup->frame->width;
++        dup->desc.ModeDesc.Height = dup->frame->height;
++        if (dup->frame->header_size >= sizeof(LhFrameHeader)
++                && dup->frame->refresh_num && dup->frame->refresh_den) {
++            num = dup->frame->refresh_num;
++            den = dup->frame->refresh_den;
++        }
++    }
++
++    dup->desc.ModeDesc.RefreshRate.Numerator = num;
++    dup->desc.ModeDesc.RefreshRate.Denominator = den;
 +}
 +
 +static BOOL lh_wait_frame(LhDuplication *dup, UINT timeout_ms, uint32_t *sequence)
@@ -200,22 +249,31 @@ index 0000000..e344cc4
 +        uint32_t after;
 +
 +        if (!(before & 1) && before != dup->last_sequence) {
-+            if (h->width != dup->desc.ModeDesc.Width
-+                    || h->height != dup->desc.ModeDesc.Height
-+                    || h->stride < h->width * 4)
++            uint32_t width = h->width;
++            uint32_t height = h->height;
++
++            if (!width || !height || h->stride < width * 4)
 +                return FALSE;
 +
-+            if (h->stride == h->width * 4) {
-+                memcpy(dup->pixels, (const BYTE *)(h + 1),
-+                        (SIZE_T)h->width * h->height * 4);
-+            } else {
-+                const BYTE *src = (const BYTE *)(h + 1);
-+                UINT y;
++            /* The helper follows the screen size, so a resolution change is
++             * a normal frame here rather than an error.  Resize the staging
++             * buffer and let the mode description follow the stream. */
++            if (!lh_ensure_pixels(dup, width, height))
++                return FALSE;
 +
-+                for (y = 0; y < h->height; y++)
-+                    memcpy(dup->pixels + (SIZE_T)y * h->width * 4,
-+                            src + (SIZE_T)y * h->stride, (SIZE_T)h->width * 4);
++            if (h->stride == width * 4) {
++                memcpy(dup->pixels, (const BYTE *)h + h->header_size,
++                        (SIZE_T)width * height * 4);
++            } else {
++                const BYTE *src = (const BYTE *)h + h->header_size;
++                uint32_t y;
++
++                for (y = 0; y < height; y++)
++                    memcpy(dup->pixels + (SIZE_T)y * width * 4,
++                            src + (SIZE_T)y * h->stride, (SIZE_T)width * 4);
 +            }
++
++            lh_update_mode(dup);
 +
 +            after = h->sequence;
 +            if (before == after && !(after & 1)) {
@@ -362,7 +420,9 @@ index 0000000..e344cc4
 +        return hr;
 +
 +    memset(info, 0, sizeof(*info));
-+    info->LastPresentTime.QuadPart = (LONGLONG)dup->frame->timestamp;
++    /* DXGI reports the last present time in QPC units, which are 100ns on
++     * Windows; the helper publishes CLOCK_MONOTONIC nanoseconds. */
++    info->LastPresentTime.QuadPart = (LONGLONG)(dup->frame->timestamp / 100);
 +    info->AccumulatedFrames = 1;
 +    info->PointerPosition.Visible = FALSE;
 +    (void)sequence;
@@ -504,15 +564,13 @@ index 0000000..e344cc4
 +    dup->desc.ModeDesc.Width = width;
 +    dup->desc.ModeDesc.Height = height;
 +    dup->desc.ModeDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-+    dup->desc.ModeDesc.RefreshRate.Numerator = 60;
-+    dup->desc.ModeDesc.RefreshRate.Denominator = 1;
 +    dup->desc.ModeDesc.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_PROGRESSIVE;
 +    dup->desc.ModeDesc.Scaling = DXGI_MODE_SCALING_UNSPECIFIED;
 +    dup->desc.Rotation = output_desc.Rotation;
 +    dup->desc.DesktopImageInSystemMemory = FALSE;
++    lh_update_mode(dup);
 +
-+    dup->pixels = (BYTE *)calloc((SIZE_T)width * height, 4);
-+    if (!dup->pixels) {
++    if (!lh_ensure_pixels(dup, width, height)) {
 +        dup->iface.lpVtbl->Release(&dup->iface);
 +        return E_OUTOFMEMORY;
 +    }
