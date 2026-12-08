@@ -215,8 +215,8 @@ stop_helper() {
 }
 
 show_status() {
-    local pids display satellite_pid satellite_display frames=0
-    local app_count cache_count cache_bytes
+    local pids display satellite_pid satellite_display
+    local app_count cache_dir cache_size cache_count cache_bytes
 
     if helper_running; then
         echo "helper:   running (pid $(helper_pids | tr '\n' ' ' | sed 's/ $//'))"
@@ -253,11 +253,12 @@ show_status() {
 
     cache_count=0
     cache_bytes=0
-    for pids in $(browser_cache_dirs); do
+    while IFS= read -r cache_dir; do
+        [ -n "$cache_dir" ] || continue
         cache_count=$((cache_count + 1))
-        display=$(dir_size "$pids")
-        cache_bytes=$((cache_bytes + ${display:-0}))
-    done
+        cache_size=$(dir_size "$cache_dir")
+        cache_bytes=$((cache_bytes + ${cache_size:-0}))
+    done < <(browser_cache_dirs)
     echo "cache:    $cache_count browser cache dir(s), $(human_size "$cache_bytes")"
 }
 
