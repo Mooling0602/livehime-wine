@@ -126,6 +126,24 @@ livehime-capture
 `LIVEHIME_CAPTURE_LOG` 可以覆盖日志路径。
 helper 始终输出 raw BGRA，颜色编码由预览侧的 gamma 补丁负责。
 
+### 平铺式合成器
+
+wlroots 系的平铺合成器（Umbriel、niri、sway、Hyprland 等）会裁掉 Wine 的
+offscreen swapchain 呈现，Livehime 主窗口整片发黑，CEF 界面一帧都不出。
+launcher 在这种环境下会单独启动一台 `xwayland-satellite`，用它分配到的
+display 运行 Wine；display 号和 pid 记录在
+`$XDG_RUNTIME_DIR/livehime-wine/satellite`，下次启动复用同一台服务器，
+不占用固定编号。
+
+satellite 会把 Wine 的每个子表面提升成独立 Wayland 顶层，其中一块盖在预览
+画布上。launcher 在应用窗口出现后通过 Umbriel 的 IPC 关掉这些无标题顶层，
+结果写入 `$XDG_RUNTIME_DIR/livehime-wine/stray-windows.log`。
+
+KDE Plasma 与 GNOME 自带的 Xwayland 呈现正常，检测到这两个桌面时 launcher
+不做任何改动。`LIVEHIME_SATELLITE=on|off` 可以强制开关，
+`LIVEHIME_SATELLITE_BIN` 指定 satellite 二进制，
+`LIVEHIME_SATELLITE_WINDOWS=off` 跳过多余顶层的清理。
+
 ## 预览 gamma
 
 `0002-obs-preview-gamma.patch` 只对 `livehime.exe` 的 scRGB
@@ -157,6 +175,8 @@ swapchain（仅用于排查）。
   格式呈现预览，需要同步补丁里的格式判断。
 - helper 退出后，DXVK 的 duplication 会返回 `DXGI_ERROR_WAIT_TIMEOUT`。
 - 非 NixOS 构建脚本只生成 64 位 DXVK，不支持 32 位 Livehime。
+- 多余顶层的清理目前只实现为 Umbriel IPC；其他合成器上如果仍有黑块，需要
+  手动关掉那些无标题的 `livehime.exe` 顶层。
 
 ## 许可证
 

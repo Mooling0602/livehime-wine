@@ -22,9 +22,10 @@ case "$1" in
         ;;
 esac
 
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
 helper=${LIVEHIME_CAPTURE_BIN:-}
 if [ -z "$helper" ]; then
-    script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
     if [ -x "$script_dir/livehime-capture" ]; then
         helper=$script_dir/livehime-capture
     elif command -v livehime-capture >/dev/null 2>&1; then
@@ -45,6 +46,132 @@ log=${LIVEHIME_CAPTURE_LOG:-$state_dir/helper.log}
 if ! mkdir -p "$(dirname "$log")" 2>/dev/null; then
     echo "livehime-launch: cannot create log directory for $log; using /dev/null" >&2
     log=/dev/null
+fi
+
+# Tiling Wayland compositors clip Wine's offscreen swapchain presentation, so
+# Livehime comes up as an all-black window.  A private xwayland-satellite server
+# presents the same windows correctly.  KDE and GNOME ship their own Xwayland
+# handling and keep the session display.
+satellite_wanted() {
+    case "${LIVEHIME_SATELLITE:-auto}" in
+        on)
+            return 0
+            ;;
+        off)
+            return 1
+            ;;
+    esac
+
+    [ "${XDG_SESSION_TYPE:-}" = wayland ] || return 1
+
+    local desktop=${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_DESKTOP:-}
+    desktop=${desktop,,}
+    case "$desktop" in
+        *kde*|*plasma*|*gnome*)
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+satellite_state=${XDG_RUNTIME_DIR:-/tmp}/livehime-wine
+satellite_display=
+
+if satellite_wanted; then
+    satellite_bin=${LIVEHIME_SATELLITE_BIN:-}
+    if [ -z "$satellite_bin" ] && [ -x "$script_dir/xwayland-satellite" ]; then
+        satellite_bin=$script_dir/xwayland-satellite
+    fi
+    if [ -z "$satellite_bin" ] && command -v xwayland-satellite >/dev/null 2>&1; then
+        satellite_bin=$(command -v xwayland-satellite)
+    fi
+    if [ -n "$satellite_bin" ] && mkdir -p "$satellite_state" 2>/dev/null; then
+        # Reuse the server of an earlier launch: its display number is recorded
+        # next to the pid, so it never collides with the session's own Xwayland.
+        if [ -r "$satellite_state/satellite" ]; then
+            read -r saved_pid saved_display <"$satellite_state/satellite" || true
+            if [ -n "${saved_display:-}" ] && kill -0 "${saved_pid:-0}" 2>/dev/null \
+                    && [ -S "/tmp/.X11-unix/X$saved_display" ]; then
+                satellite_display=$saved_display
+            fi
+        fi
+
+        if [ -z "$satellite_display" ]; then
+            for candidate in $(seq 12 99); do
+                [ -e "/tmp/.X11-unix/X$candidate" ] && continue
+                [ -e "/tmp/.X$candidate-lock" ] && continue
+                satellite_display=$candidate
+                break
+            done
+            if [ -n "$satellite_display" ]; then
+                setsid "$satellite_bin" ":$satellite_display" \
+                    >>"$satellite_state/satellite.log" 2>&1 &
+                printf '%s %s\n' "$!" "$satellite_display" \
+                    >"$satellite_state/satellite"
+                for _ in $(seq 1 50); do
+                    [ -S "/tmp/.X11-unix/X$satellite_display" ] && break
+                    sleep 0.1
+                done
+                if [ ! -S "/tmp/.X11-unix/X$satellite_display" ]; then
+                    echo "livehime-launch: xwayland-satellite did not come up on :$satellite_display" >&2
+                    satellite_display=
+                fi
+            fi
+        fi
+    fi
+fi
+
+if [ -n "$satellite_display" ]; then
+    export DISPLAY=:$satellite_display
+    # Keep Wine on the X11 driver: the Windows application is X11-only here and
+    # the native Wayland driver is not able to host its CEF user interface yet.
+    unset WAYLAND_DISPLAY
+
+    # xwayland-satellite promotes every Wine child surface to a Wayland toplevel,
+    # which leaves untitled black windows above the preview.  Close them once the
+    # application window exists; the compositor IPC is best effort.
+    livehime_close_stray_windows() {
+        local log=$1 attempt id ids empty_rounds=0
+        {
+            for attempt in $(seq 1 120); do
+                umbriel windows --json 2>/dev/null \
+                    | grep -q '"app_id":"livehime.exe"' && break
+                sleep 1
+            done
+            for attempt in $(seq 1 40); do
+                ids=$(umbriel windows --json 2>/dev/null | python3 -c '
+import json, sys
+
+try:
+    windows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+
+for window in windows:
+    if window.get("app_id") == "livehime.exe" and not window.get("title"):
+        print(window.get("id", ""))
+' 2>/dev/null)
+                if [ -z "$ids" ]; then
+                    empty_rounds=$((empty_rounds + 1))
+                    [ "$empty_rounds" -ge 3 ] && break
+                    sleep 1
+                    continue
+                fi
+                empty_rounds=0
+                for id in $ids; do
+                    umbriel msg window-close "$id" >/dev/null 2>&1 || true
+                done
+                sleep 1
+            done
+        } >>"$log" 2>&1
+    }
+
+    if [ "${LIVEHIME_SATELLITE_WINDOWS:-auto}" != off ] \
+            && command -v umbriel >/dev/null 2>&1 \
+            && command -v python3 >/dev/null 2>&1; then
+        setsid bash -c "$(declare -f livehime_close_stray_windows)
+livehime_close_stray_windows '$satellite_state/stray-windows.log'" &
+    fi
 fi
 
 # The helper uses its own flock, so a second launch exits immediately without

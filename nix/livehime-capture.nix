@@ -7,7 +7,7 @@ pkgs.stdenv.mkDerivation {
   src = ../src;
 
   nativeBuildInputs = [ pkgs.pkg-config ];
-  buildInputs = [ pkgs.pipewire pkgs.pipewire.dev pkgs.glib ];
+  buildInputs = [ pkgs.pipewire pkgs.pipewire.dev pkgs.glib pkgs.xwayland-satellite ];
 
   buildPhase = ''
     runHook preBuild
@@ -20,6 +20,7 @@ pkgs.stdenv.mkDerivation {
     runHook preInstall
     install -Dm755 livehime-capture $out/bin/livehime-capture
     install -Dm755 runtime/livehime-launch $out/bin/livehime-launch
+    ln -s ${pkgs.xwayland-satellite}/bin/xwayland-satellite $out/bin/xwayland-satellite
     runHook postInstall
   '';
 

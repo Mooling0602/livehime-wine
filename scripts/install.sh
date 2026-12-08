@@ -39,6 +39,9 @@ install_if_changed() {
 
 install_if_changed "$capture_root/bin/livehime-capture" "$bindir/livehime-capture" 755
 install_if_changed "$capture_root/bin/livehime-launch" "$bindir/livehime-launch" 755
+if [ -x "$capture_root/bin/xwayland-satellite" ]; then
+  install_if_changed "$capture_root/bin/xwayland-satellite" "$bindir/xwayland-satellite" 755
+fi
 
 backup="$system32/.livehime-backup"
 if [ ! -d "$backup" ]; then
