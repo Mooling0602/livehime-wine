@@ -113,6 +113,12 @@ livehime-helper clear-cache
 
 命令会删除 `Browser Cache */` 下的 `GPUCache`、`Cache`、`Code Cache`、`ShaderCache`、`GrShaderCache`，登录状态、场景和设置都不受影响。清完仍然发黑就关掉直播姬再打开一次。缓存出问题通常来自进程被强杀时正在写缓存，所以尽量用 `livehime-helper stop-app` 关闭，而不是直接 `kill -9`。
 
+### 预览黑屏
+
+界面和场景列表都正常、只有预览画布整片发黑时，先看 `显示器` 源的捕获方式：它被设成了「自动」的话，Livehime 在这套 Wine 上会把「自动」解析成 Windows Graphics Capture（WGC）。Wine 没有实现 WGC，OBS 一帧都拿不到，预览只剩画布底色；应用日志里能看到 `[duplicator-monitor-capture: '显示器']` 的 `method: WGC`，紧跟 `winrt_capture_cursor_toggle_supported (0x80004001): 尚未实现`。
+
+本项目的链路只走 DXGI 桌面复制：helper 把 PipeWire 帧写进共享内存，DXVK 的 `dxgi.dll` 实现 `IDXGIOutputDuplication` 提供帧，只有捕获方式为「DXGI 桌面复制」时 OBS 才会调用 `DuplicateOutput`。在 `显示器` 源属性里把捕获方式改成「DXGI 桌面复制」即可；应用关闭后，场景文件里 `monitor_capture` 源的 `"method"` 是 `0` 表示自动、`1` 表示 DXGI、`2` 表示 WGC，也可以直接改成 `1`。新建显示器源或把方式改回「自动」会再次黑屏。
+
 ### 平铺式合成器
 
 wlroots 系的平铺合成器（Umbriel、sway、Hyprland 等）自带的 Xwayland 会裁掉 Wine 的 offscreen swapchain 呈现，Livehime 主窗口整片发黑，CEF 界面一帧都不出。launcher 在这种环境下会单独启动一台 `xwayland-satellite`，用它分配到的 display 运行 Wine；display 号和 pid 记录在 `$XDG_RUNTIME_DIR/livehime-wine/satellite`，下次启动复用同一台服务器，不占用固定编号。
