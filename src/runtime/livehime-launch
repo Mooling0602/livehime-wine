@@ -48,6 +48,105 @@ if ! mkdir -p "$(dirname "$log")" 2>/dev/null; then
     log=/dev/null
 fi
 
+# umbriel's CLI finds the compositor through WAYLAND_DISPLAY or UMBRIEL_SOCKET.
+# Wine must not see WAYLAND_DISPLAY, and the desktop entry may not pass either,
+# so resolve the compositor endpoint once and hand it to the helpers below.
+livehime_compositor_display=${WAYLAND_DISPLAY:-}
+livehime_compositor_socket=${UMBRIEL_SOCKET:-}
+if [ -z "$livehime_compositor_display" ] && [ -z "$livehime_compositor_socket" ] \
+        && [ -n "${XDG_RUNTIME_DIR:-}" ] \
+        && [ -S "$XDG_RUNTIME_DIR/umbriel-wayland-0.sock" ]; then
+    livehime_compositor_socket=$XDG_RUNTIME_DIR/umbriel-wayland-0.sock
+fi
+
+# Starting a second Livehime fights over the CEF profile and comes up black, so
+# reveal the running window instead.  Close the stray toplevels that
+# xwayland-satellite leaves above it while we are there.
+proc_argv0() {
+    local name=
+    { IFS= read -r -d '' name <"/proc/$1/cmdline"; } 2>/dev/null || true
+    printf '%s\n' "$name"
+}
+
+livehime_app_running() {
+    local entry pid name
+    for entry in /proc/[0-9]*; do
+        pid=${entry#/proc/}
+        name=$(proc_argv0 "$pid")
+        [ -n "$name" ] || continue
+        name=${name##*\\}
+        name=${name##*/}
+        name=${name,,}
+        [ "$name" = "livehime.exe" ] && return 0
+    done
+    return 1
+}
+
+if [ "${LIVEHIME_REUSE_RUNNING:-1}" != 0 ] \
+        && command -v umbriel >/dev/null 2>&1 \
+        && command -v python3 >/dev/null 2>&1; then
+    livehime_windows=$(env \
+        ${livehime_compositor_display:+WAYLAND_DISPLAY="$livehime_compositor_display"} \
+        ${livehime_compositor_socket:+UMBRIEL_SOCKET="$livehime_compositor_socket"} \
+        umbriel windows --json 2>/dev/null | python3 -c '
+import json, sys
+
+try:
+    windows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+
+titled = [w for w in windows if w.get("app_id") == "livehime.exe" and w.get("title")]
+if not titled:
+    sys.exit(0)
+
+for window in windows:
+    if window.get("app_id") == "livehime.exe" and not window.get("title"):
+        print("stray", window.get("id", ""))
+print("window", titled[0].get("id", ""))
+' 2>/dev/null)
+    livehime_window_id=
+    if [ -n "$livehime_windows" ]; then
+        while read -r livehime_kind livehime_id; do
+            case $livehime_kind in
+                stray)
+                    umbriel msg window-close "$livehime_id" >/dev/null 2>&1 || true
+                    ;;
+                window)
+                    livehime_window_id=$livehime_id
+                    ;;
+            esac
+        done <<<"$livehime_windows"
+    fi
+    if [ -z "$livehime_window_id" ] && livehime_app_running; then
+        # The previous click may still be loading the UI; give it a moment
+        # instead of starting a second instance on the same CEF profile.
+        for _ in $(seq 1 15); do
+            sleep 1
+            livehime_window_id=$(env \
+                ${livehime_compositor_display:+WAYLAND_DISPLAY="$livehime_compositor_display"} \
+                ${livehime_compositor_socket:+UMBRIEL_SOCKET="$livehime_compositor_socket"} \
+                umbriel windows --json 2>/dev/null | python3 -c '
+import json, sys
+
+try:
+    windows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+
+titled = [w for w in windows if w.get("app_id") == "livehime.exe" and w.get("title")]
+print(titled[0].get("id", "") if titled else "")
+' 2>/dev/null)
+            [ -n "$livehime_window_id" ] && break
+        done
+    fi
+    if [ -n "$livehime_window_id" ] && livehime_app_running; then
+        umbriel msg window-focus "$livehime_window_id" >/dev/null 2>&1 || true
+        echo "livehime-launch: Livehime is already running; focusing its window" >&2
+        exit 0
+    fi
+fi
+
 # Tiling Wayland compositors clip Wine's offscreen swapchain presentation, so
 # Livehime comes up as an all-black window.  A private xwayland-satellite server
 # presents the same windows correctly.  KDE and GNOME ship their own Xwayland
@@ -134,18 +233,29 @@ if [ -n "$satellite_display" ]; then
     unset WAYLAND_DISPLAY
 
     # xwayland-satellite promotes every Wine child surface to a Wayland toplevel,
-    # which leaves untitled black windows above the preview.  Close them once the
-    # application window exists; the compositor IPC is best effort.
+    # which leaves untitled black windows above the preview.  Close them while
+    # Livehime builds its window tree; the compositor IPC is best effort.
     livehime_close_stray_windows() {
         local log=$1 attempt id ids empty_rounds=0
         {
             echo "$(date +%H:%M:%S) watching for stray livehime toplevels"
-            for attempt in $(seq 1 120); do
-                umbriel windows --json 2>/dev/null \
-                    | grep -q '"app_id":"livehime.exe"' && break
+            # Wait for the application window, which is the only titled one.
+            for attempt in $(seq 1 180); do
+                umbriel windows --json 2>/dev/null | python3 -c '
+import json, sys
+
+try:
+    windows = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+
+sys.exit(0 if any(w.get("app_id") == "livehime.exe" and w.get("title") for w in windows) else 1)
+' && break
                 sleep 1
             done
-            for attempt in $(seq 1 40); do
+            # The strays appear while the window tree is built, often well after
+            # the first titled window, so keep watching while the window exists.
+            for attempt in $(seq 1 180); do
                 ids=$(umbriel windows --json 2>/dev/null | python3 -c '
 import json, sys
 
@@ -160,7 +270,11 @@ for window in windows:
 ' 2>/dev/null)
                 if [ -z "$ids" ]; then
                     empty_rounds=$((empty_rounds + 1))
-                    [ "$empty_rounds" -ge 3 ] && break
+                    # The startup strays can show up a minute into the session,
+                    # so stay quiet for 20 rounds but never leave before 90.
+                    if [ "$empty_rounds" -ge 20 ] && [ "$attempt" -ge 90 ]; then
+                        break
+                    fi
                     sleep 1
                     continue
                 fi
@@ -171,14 +285,17 @@ for window in windows:
                 done
                 sleep 1
             done
-            echo "$(date +%H:%M:%S) no stray livehime toplevels left"
+            echo "$(date +%H:%M:%S) stopped watching for stray livehime toplevels"
         } >>"$log" 2>&1
     }
 
     if [ "${LIVEHIME_SATELLITE_WINDOWS:-auto}" != off ] \
             && command -v umbriel >/dev/null 2>&1 \
             && command -v python3 >/dev/null 2>&1; then
-        setsid bash -c "$(declare -f livehime_close_stray_windows)
+        setsid env \
+            ${livehime_compositor_display:+WAYLAND_DISPLAY="$livehime_compositor_display"} \
+            ${livehime_compositor_socket:+UMBRIEL_SOCKET="$livehime_compositor_socket"} \
+            bash -c "$(declare -f livehime_close_stray_windows)
 livehime_close_stray_windows '$satellite_state/stray-windows.log'" &
     fi
 fi
