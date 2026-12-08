@@ -127,7 +127,7 @@ livehime-helper clear-cache
 
 ### 平铺式合成器
 
-Wine 直接跑在会话自己的 Xwayland 上：KDE Plasma、GNOME、niri 和 Umbriel 都能正常呈现 Livehime 的 offscreen swapchain。以前给 wlroots 平铺合成器准备的 `xwayland-satellite` 分支已经移除，因为卫星自己从不呈现 Livehime 的窗口（主窗纯黑、只剩几块白矩形），清理掉遮罩顶层也一样，留着只会把问题推给一个修不好的路径。sway、Hyprland 这类环境下目前没有可用配置，换能正常呈现的桌面才能用。
+Wine 直接跑在会话自己的 Xwayland 上：Umbriel 和 KDE Plasma、GNOME 这类自带 Xwayland 的桌面已经验证能正常呈现 Livehime 的 offscreen swapchain；niri、sway、Hyprland 等平铺合成器尚未测试。以前给 wlroots 平铺合成器准备的 `xwayland-satellite` 分支已经移除，因为卫星自己从不呈现 Livehime 的窗口（主窗纯黑、只剩几块白矩形），把遮罩顶层清掉也一样，留着只是把问题推给一条修不好的路径。
 
 双显卡机器上 DXVK 选中哪块 GPU 同样决定画面：落在 Intel 核显上时 present 只出黑帧，Livehime 表现为整片黑或整片白，测试程序读回的像素是正确的绿色、屏幕上却是黑的；把 `DXVK_FILTER_DEVICE_NAME` 设成 `NVIDIA` 后正常。launcher 目前不自动选择，遇到这种情况在启动环境里设置该变量即可。
 
@@ -158,7 +158,7 @@ Wine 直接跑在会话自己的 Xwayland 上：KDE Plasma、GNOME、niri 和 Um
 - 预览 gamma 只覆盖 `livehime.exe` 的 scRGB 预览画布；若 Livehime 改用其他格式呈现预览，需要同步补丁里的格式判断。
 - helper 退出后，DXVK 的 duplication 会返回 `DXGI_ERROR_WAIT_TIMEOUT`。
 - 非 NixOS 构建脚本只生成 64 位 DXVK，不支持 32 位 Livehime。
-- 窗口跑在会话 Xwayland 上，wlroots 平铺合成器（sway、Hyprland）不在支持范围内。
+- niri、sway、Hyprland 这类平铺合成器尚未测试。
 
 ## 许可证
 

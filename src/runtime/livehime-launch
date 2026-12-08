@@ -156,10 +156,10 @@ print(titled[0].get("id", "") if titled else "")
     fi
 fi
 
-# Wine runs on the session's own Xwayland: KDE, GNOME, niri and Umbriel all
-# present Livehime's offscreen swapchain correctly there.  A private
-# xwayland-satellite server used to cover wlroots tiling compositors, but it
-# never presented Livehime's window, so it is gone.
+# Wine runs on the session's own Xwayland: Umbriel, KDE and GNOME present
+# Livehime's offscreen swapchain correctly there, while niri, sway and Hyprland
+# are untested.  A private xwayland-satellite server used to cover wlroots
+# tiling compositors, but it never presented Livehime's window, so it is gone.
 
 # The helper uses its own flock, so a second launch exits immediately without
 # touching the shared-memory file. Do not wait for the portal here: the dialog
