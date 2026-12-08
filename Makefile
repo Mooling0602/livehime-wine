@@ -21,7 +21,12 @@ CAPTURE_BIN := build/capture/bin/livehime-capture
 LAUNCHER := src/runtime/livehime-launch
 LAUNCHER_BIN := build/capture/bin/livehime-launch
 
-.PHONY: all capture check-deps install clean
+MINGW_CC ?= x86_64-w64-mingw32-gcc
+TEST_SRCS := dxgi-factory-test dxgi-obs-test monitor-test swapchain-test
+TEST_BINS := $(addprefix build/tests/, $(addsuffix .exe, $(TEST_SRCS)))
+TEST_LIBS := -ld3d11 -ldxgi -ldxguid -lole32 -luuid
+
+.PHONY: all capture tests check-deps check-mingw install clean
 
 all: capture
 
@@ -35,6 +40,12 @@ $(LAUNCHER_BIN): $(LAUNCHER)
 	@mkdir -p $(dir $@)
 	install -m 755 $< $@
 
+tests: check-mingw $(TEST_BINS)
+
+$(TEST_BINS): build/tests/%.exe: tests/%.c | check-mingw
+	@mkdir -p $(dir $@)
+	$(MINGW_CC) -O2 -Wall -o $@ $< $(TEST_LIBS)
+
 check-deps:
 	@command -v "$(PKG_CONFIG)" >/dev/null 2>&1 || { \
 		echo "error: $(PKG_CONFIG) not found; install pkg-config/pkgconf" >&2; exit 1; }
@@ -43,10 +54,14 @@ check-deps:
 		echo "install libpipewire-0.3-dev and libglib2.0-dev (Debian), pipewire and glib2 (Arch), or pipewire-devel and glib2-devel (Fedora)" >&2; \
 		exit 1; }
 
+check-mingw:
+	@command -v "$(MINGW_CC)" >/dev/null 2>&1 || { \
+		echo "error: $(MINGW_CC) not found; install mingw-w64" >&2; exit 1; }
+
 install: $(CAPTURE_BIN) $(LAUNCHER_BIN)
 	install -d "$(DESTDIR)$(BINDIR)"
 	install -m 755 "$(CAPTURE_BIN)" "$(DESTDIR)$(BINDIR)/livehime-capture"
 	install -m 755 "$(LAUNCHER_BIN)" "$(DESTDIR)$(BINDIR)/livehime-launch"
 
 clean:
-	rm -rf build/capture
+	rm -rf build/capture build/tests
