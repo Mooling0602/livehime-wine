@@ -30,7 +30,8 @@ LIVEHIME_BIN_DIR="$HOME/.local/bin" ./scripts/install.sh build/dxvk build/captur
 
 - 修改 helper 后至少重新构建 `livehime-capture`。
 - 修改 DXVK 补丁后至少验证补丁可应用到 nixpkgs 的 DXVK 源。
-- DXGI duplication 改动应运行 `tests/dxgi-obs-test.exe`，确认有成功帧且 `fail=0`。
+- DXGI duplication 改动应运行 `tests/dxgi-obs-test.exe`，确认有成功帧且 `fail=0`；
+  用 `make tests` 或 `nix build -f default.nix livehime-tests` 构建这些测试程序。
 - 预览 gamma 或捕获颜色改动需要人工确认预览和直播画面。
 - 修改 shell 脚本后运行 `bash -n scripts/*.sh`；提交前确认脚本保持可执行。
 

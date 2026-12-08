@@ -19,6 +19,9 @@
 宿主进程，通过 PipeWire 的 `pipewire` 库连接屏幕捕获源。它把一帧 BGRA
 数据写到 `/dev/shm/livehime-capture.bin`，不参与 Wine 进程。
 
+portal 的每个请求最多等待 120 秒：方法调用和 `Response` 信号共用同一份
+预算，超时后打印错误并结束，不会无限挂住。
+
 共享内存布局：
 
 | 字段 | 类型 | 说明 |
@@ -30,20 +33,28 @@
 | format | uint32 | 像素格式标记 |
 | sequence | uint32 | 奇偶锁；写入时递增 |
 | frame_size | uint32 | 像素数据长度 |
-| timestamp | uint64 | 帧时间戳 |
+| timestamp | uint64 | `CLOCK_MONOTONIC` 纳秒，发布帧时取样 |
+| refresh_num / refresh_den | uint32 | PipeWire 协商的帧率；0/0 表示未知 |
 
 像素数据紧跟 header。写入方先让 sequence 变成奇数，写完再变偶数；读取方
 只在偶数且与上次不同时复制，复制后再次确认 sequence 未变。
 
 ### DXVK dxgi.dll
 
-`src/dxgi/dxgi_output_duplication.c` 实现 `IDXGIOutputDuplication`：
+源文件由 `0001-dxgi-output-duplication.patch` 在 DXVK 树内创建
+（`src/dxgi/dxgi_output_duplication.c`），仓库本身不保存 `src/dxgi/`；
+`meson.build` 与 `dxgi_output.cpp` 的接入也在同一个补丁里。它实现
+`IDXGIOutputDuplication`：
 
 - `DuplicateOutput1` 把调用方的 `IUnknown` 转成 `ID3D11Device`；
 - 用 `IDXGIOutput::GetDesc` 得到桌面尺寸和旋转；
-- 如果 helper 已启动，优先使用 header 中的实际捕获尺寸；
+- 如果 helper 已启动，优先使用 header 中的实际捕获尺寸和帧率；
 - `AcquireNextFrame` 等待新 sequence，复制到 staging buffer，再通过
   `CreateTexture2D` 创建 `ID3D11Texture2D` 并返回其 `IDXGIResource`；
+- 帧尺寸与当前模式不一致时重新分配 staging buffer 并更新
+  `DXGI_OUTDUPL_DESC`，所以改变分辨率不需要重启 Livehime；
+- `LastPresentTime` 由 header 的单调纳秒换算成 DXGI 使用的 100ns，
+  `RefreshRate` 取自 header，未知时回退 60/1；
 - `ReleaseFrame` 清除 acquired 状态。
 
 纹理使用 `DXGI_FORMAT_B8G8R8A8_UNORM`、`D3D11_USAGE_DEFAULT`、

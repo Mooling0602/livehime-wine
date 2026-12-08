@@ -55,6 +55,10 @@ make -j"$(nproc)"
 结果分别在 `build/capture/bin/livehime-capture` 和 `build/dxvk/bin/`。
 依赖和发行版命令见 [docs/non-nixos.md](docs/non-nixos.md)。
 
+DXGI 测试程序用 `make tests` 构建（需要 mingw-w64），输出在
+`build/tests/*.exe`；Nix 下用 `nix build -f default.nix livehime-tests`
+交叉编译，不需要本机 mingw。
+
 使用 flake：
 
 ```bash
@@ -67,6 +71,7 @@ nix build .#dxvk-livehime --out-link result-dxvk
 ```bash
 nix build -f default.nix livehime-capture --out-link result-capture
 nix build -f default.nix dxvk-livehime --out-link result-dxvk
+nix build -f default.nix livehime-tests --out-link result-tests
 ```
 
 `result-capture/bin/` 下有 `livehime-capture` 和 `livehime-launch`；
@@ -101,7 +106,8 @@ Livehime 后再运行安装即可。
 从应用菜单打开「哔哩哔哩直播姬（PipeWire 显示器捕获）」。`livehime-launch` 会先
 启动 helper，再执行原来的 Wine 命令；helper 已在运行时不会重复启动。
 helper 的日志在 `~/.local/state/livehime-capture/helper.log`，portal 选择
-屏幕的对话框会由 helper 弹出。捕获分辨率变化时重启 helper 和 Livehime。
+屏幕的对话框会由 helper 弹出。捕获分辨率变化时 helper 会随 PipeWire 的格式
+更新尺寸，DXVK 侧按新尺寸重建纹理，不需要重启。
 原「哔哩哔哩直播姬」入口仍然保留，适合手动启动 helper 后使用。
 
 也可以继续手动启动 helper（例如排查问题时）：
@@ -113,9 +119,7 @@ livehime-capture
 然后直接用原菜单入口或命令行启动 Livehime；launcher 会检测到已有实例。
 设置 `LIVEHIME_CAPTURE_BIN` 可以覆盖 helper 路径，
 `LIVEHIME_CAPTURE_LOG` 可以覆盖日志路径。
-
-默认输出 raw BGRA。`LIVEHIME_CAPTURE_SRGB=1` 可让 helper 预编码 sRGB，
-但直播链路通常应保持默认的 raw 模式，否则可能出现发白。
+helper 始终输出 raw BGRA，颜色编码由预览侧的 gamma 补丁负责。
 
 ## 预览 gamma
 
@@ -131,7 +135,7 @@ swapchain（仅用于排查）。
 ## 目录
 
 - `src/capture/`：PipeWire helper
-- `src/runtime/`：自动拉起 helper 的 launcher 与预览窗口处理脚本
+- `src/runtime/`：自动拉起 helper 的 launcher
 - `patches/dxvk/`：DXVK 直连 duplication 与预览 gamma 补丁
 - `nix/`、`default.nix`、`flake.nix`：构建描述
 - `Makefile`、`scripts/build-dxvk.sh`：非 NixOS 构建入口

@@ -196,7 +196,7 @@ portal 随后要求选择共享屏幕；选择 Livehime 所在显示器，Livehi
 原「哔哩哔哩直播姬」入口保持可用，适合先手动启动 helper 再打开。
 
 helper 日志默认写到 `~/.local/state/livehime-capture/helper.log`。捕获分辨率
-变化后，重启 helper 和 Livehime。也可以继续手动启动 helper：
+变化时 helper 与 DXVK 会自行跟进，不需要重启。也可以继续手动启动 helper：
 
 ```bash
 export WINEPREFIX="$HOME/.wine-livehime"
@@ -205,11 +205,8 @@ livehime-capture
 
 然后从菜单或命令行启动 Livehime；launcher 会复用现有 helper。
 
-helper 默认输出 raw BGRA。只有确认预览需要预编码时才设置：
-
-```bash
-LIVEHIME_CAPTURE_SRGB=1 livehime-capture
-```
+helper 固定输出 raw BGRA；颜色编码由预览侧的 gamma 补丁负责，不需要在
+helper 里预编码。
 
 运行 Livehime 时保持相同的 `WINEPREFIX` 和 `PATH`。也可以用 `DXVK_HUD=version`
 确认加载的是 DXVK。
@@ -253,8 +250,10 @@ DXVK 的 duplication 会返回 `DXGI_ERROR_WAIT_TIMEOUT`。
 
 ### 画面发白或预览偏暗
 
-保持默认 raw BGRA；不要同时设置 `LIVEHIME_CAPTURE_SRGB=1`。预览 gamma 由
-`0002-obs-preview-gamma.patch` 处理，窗口尺寸变化时需要同步修改条件。
+预览 gamma 由 `0002-obs-preview-gamma.patch` 处理，按 swapchain 格式判定，
+窗口或画布尺寸变化后依然生效。界面整体发白说明 gamma 打到了 UNORM 界面
+swapchain（旧版本的问题）；预览偏暗说明补偿没有命中 scRGB 画布，可以用
+`DXVK_LIVEHIME_GAMMA=0` 对比确认。
 
 ### 确认 DXVK 是否生效
 
