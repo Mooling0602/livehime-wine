@@ -179,7 +179,9 @@ fi
 # Tiling Wayland compositors clip Wine's offscreen swapchain presentation, so
 # Livehime comes up as an all-black window.  A private xwayland-satellite server
 # presents the same windows correctly.  KDE and GNOME ship their own Xwayland
-# handling and keep the session display.
+# handling and keep the session display, and so does Umbriel: a satellite
+# started next to it never presents Livehime's UI, while the session display
+# renders it.
 satellite_wanted() {
     case "${LIVEHIME_SATELLITE:-auto}" in
         on)
@@ -195,7 +197,7 @@ satellite_wanted() {
     local desktop=${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_DESKTOP:-}
     desktop=${desktop,,}
     case "$desktop" in
-        *kde*|*plasma*|*gnome*)
+        *kde*|*plasma*|*gnome*|*umbriel*)
             return 1
             ;;
     esac
