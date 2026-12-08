@@ -119,10 +119,14 @@ livehime-capture
 
 ## 预览 gamma
 
-`0002-obs-preview-gamma.patch` 只对 `livehime.exe` 的 1452x886 swapchain
-应用 sRGB gamma，用于补偿 DXVK 下缺失的最终编码。直播和采集纹理不受影响。
+`0002-obs-preview-gamma.patch` 只对 `livehime.exe` 的 scRGB
+（`R16G16B16A16_FLOAT`）预览画布 swapchain 应用 sRGB gamma，用于补偿 DXVK
+下缺失的最终编码。CEF 界面用的 8-bit UNORM swapchain 保持不动，否则整个界面
+会被提亮发白；直播和采集纹理同样不受影响。
 
-如果窗口尺寸改变，需要同步修改补丁中的条件；否则预览可能偏暗或偏亮。
+条件按 swapchain 格式而不是窗口尺寸判断，所以 Livehime 改变窗口大小或切换
+布局后依然生效。`DXVK_LIVEHIME_GAMMA=0` 关闭补偿，`=all` 会强制应用到所有
+swapchain（仅用于排查）。
 
 ## 目录
 
@@ -140,7 +144,8 @@ livehime-capture
 
 - 当前按单显示器、单 helper 设计；多显示器需要额外路由。
 - `GetFramePointerShape` / `MapDesktopSurface` 未实现，返回空或 unsupported。
-- 预览 gamma 条件是 Livehime 当前窗口尺寸的临时兼容处理。
+- 预览 gamma 只覆盖 `livehime.exe` 的 scRGB 预览画布；若 Livehime 改用其他
+  格式呈现预览，需要同步补丁里的格式判断。
 - helper 退出后，DXVK 的 duplication 会返回 `DXGI_ERROR_WAIT_TIMEOUT`。
 - 非 NixOS 构建脚本只生成 64 位 DXVK，不支持 32 位 Livehime。
 

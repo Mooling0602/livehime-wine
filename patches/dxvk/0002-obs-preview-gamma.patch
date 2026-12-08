@@ -1,8 +1,8 @@
 diff --git a/src/dxgi/dxgi_swapchain.cpp b/src/dxgi/dxgi_swapchain.cpp
-index 71e69f9..c7bdb9e 100644
+index 71e69f9..9c86cb2 100644
 --- a/src/dxgi/dxgi_swapchain.cpp
 +++ b/src/dxgi/dxgi_swapchain.cpp
-@@ -3,10 +3,37 @@
+@@ -3,10 +3,54 @@
  #include "dxgi_swapchain.h"
  
  #include "../util/util_misc.h"
@@ -15,16 +15,32 @@ index 71e69f9..c7bdb9e 100644
 +
 +  static void applyLivehimePreviewGamma(
 +          IDXGIVkSwapChain*         presenter,
-+          UINT                      width,
-+          UINT                      height) {
++    const DXGI_SWAP_CHAIN_DESC1&  desc,
++          HWND                      hWnd) {
 +    std::string exeName = env::getExeName();
 +    bool isLivehime = exeName.find("livehime.exe") != std::string::npos;
-+    if (!isLivehime || width != 1452u || height != 886u)
++    std::string gammaMode = env::getEnvVar("DXVK_LIVEHIME_GAMMA");
++
++    if (!isLivehime || gammaMode == "0")
 +      return;
 +
-+    // Livehime's OBS preview renders through an sRGB framebuffer.  Under
-+    // DXVK the final sRGB encode is missing, so compensate only on the
-+    // preview swap chain.  Encoder and capture textures stay untouched.
++    // Only the OBS preview canvas needs the compensation.  Livehime presents
++    // it through an R16G16B16A16_FLOAT (scRGB) swap chain whose present path
++    // is missing the final sRGB encode under Wine, so the preview looks dark
++    // and oversaturated.  The 8-bit UNORM swap chains are the CEF interface
++    // views; their present path is a plain copy, so applying the ramp there
++    // only washes the UI out.  The canvas is resized with the window, so
++    // match on the format instead of a fixed frame size.  Setting
++    // DXVK_LIVEHIME_GAMMA=all forces the ramp onto every swap chain.
++    bool isPreviewCanvas = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT
++                        || desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT;
++
++    if (!isPreviewCanvas && gammaMode != "all") {
++      Logger::debug(str::format("Livehime gamma skipped: ", desc.Width, "x",
++        desc.Height, " format ", desc.Format, " hwnd ", hWnd));
++      return;
++    }
++
 +    DXGI_RGB curve[1024];
 +    for (UINT i = 0; i < 1024; i++) {
 +      float x = float(i) / 1023.0f;
@@ -35,16 +51,17 @@ index 71e69f9..c7bdb9e 100644
 +    }
 +
 +    HRESULT hr = presenter->SetGammaControl(1024, curve);
-+    Logger::info(str::format("Livehime preview gamma applied, hr ", hr));
++    Logger::info(str::format("Livehime gamma: ", desc.Width, "x", desc.Height,
++      " format ", desc.Format, " hwnd ", hWnd, " hr ", hr));
 +  }
    
    DxgiSwapChain::DxgiSwapChain(
            DxgiFactory*                pFactory,
-@@ -50,6 +77,8 @@ namespace dxvk {
+@@ -50,6 +94,8 @@ namespace dxvk {
      UpdateSourceSize(m_desc.Width, m_desc.Height);
      UpdateColorSpace(m_desc.Format, m_colorSpace);
  
-+    applyLivehimePreviewGamma(m_presenter.ptr(), m_desc.Width, m_desc.Height);
++    applyLivehimePreviewGamma(m_presenter.ptr(), m_desc, m_window);
 +
      // Somewhat hacky way to determine whether to forward the
      // display refresh rate in windowed mode even with a sync

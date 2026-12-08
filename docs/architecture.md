@@ -51,9 +51,16 @@
 
 ### 预览 gamma
 
-Livehime 的 OBS 预览是 sRGB framebuffer，但 DXVK 下缺少最后一步编码。补丁
-只对进程名为 `livehime.exe` 且 swapchain 为 1452x886 的情况调用
-`IDXGIVkSwapChain::SetGammaControl`，构造一条标准 sRGB 曲线。
+Livehime 的 OBS 预览画布是 scRGB（`R16G16B16A16_FLOAT`）swapchain，但 DXVK
+下缺少最后一步 sRGB 编码。补丁在创建这类 swapchain 时调用
+`IDXGIVkSwapChain::SetGammaControl`，写入一条标准 sRGB 曲线。判定只按进程
+（`livehime.exe`）和格式（`R16G16B16A16_FLOAT` / `R32G32B32A32_FLOAT`），
+不按尺寸：Livehime 会随窗口改变画布尺寸，写死尺寸会让 gamma 在布局变化后
+悄悄失效。
+
+CEF 界面视图走 8-bit UNORM swapchain，present 只是普通拷贝，再叠加 gamma
+会把界面提亮发白，因此补丁不处理它们。`DXVK_LIVEHIME_GAMMA=0` 关闭补偿，
+`=all` 强制应用到所有 swapchain，仅用于对比排查。
 
 ## 为什么不再需要 Wine 侧 shim
 
