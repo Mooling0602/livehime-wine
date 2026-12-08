@@ -72,7 +72,7 @@ helper_pids() {
 }
 
 helper_running() {
-    [ -n "$(helper_pids | head -n1)" ]
+    [ -n "$(helper_pids)" ]
 }
 
 proc_argv0() {
@@ -117,7 +117,7 @@ app_pids() {
 }
 
 app_running() {
-    [ -n "$(app_pids | head -n1)" ]
+    [ -n "$(app_pids)" ]
 }
 
 browser_cache_dirs() {
