@@ -12,9 +12,11 @@
 
 portal 的每个请求最多等待 120 秒：方法调用和 `Response` 信号共用同一份预算，超时后打印错误并结束，不会无限挂住。
 
-`livehime-launch` 设置 `LIVEHIME_CAPTURE_FOLLOW=1`。helper 每秒扫描 `/proc`，匹配 `argv[0]` 以 `livehime.exe` 结尾、且参数里不带 `--livehime-type=` 的进程；连续 5 秒找不到就把 header 的 `magic` 清零并退出，portal 会话和 PipeWire 流随之结束。启动后 120 秒内一次都没看到该进程也会退出，避免残留。
+helper 不跟踪 `livehime.exe`：启动后它一直在后台运行，只有 `SIGTERM`/`SIGINT`、`livehime-helper stop` 或 PipeWire 报错才会结束。应用退出后 portal 会话、PipeWire 流和共享内存都保留着，重新打开 Livehime 不需要再次授权屏幕共享；最后一个 DXVK 客户端退出后 duplication 会返回 `DXGI_ERROR_WAIT_TIMEOUT`，这是预期行为。Wine 的启动进程在应用就绪后就退出，所以 helper 也不能按父进程判断生命周期。
 
-不能按父进程判断：Wine 的启动进程在应用就绪后就退出了，Livehime 真正的进程是它的子进程。手动启动 helper 时不设这个变量，它会一直运行到 `SIGTERM`/`SIGINT` 或 PipeWire 报错。
+### livehime-helper
+
+控制命令，负责启动、停止和检查 helper，列出 `livehime.exe` 与 `bililive_browser.exe` 进程（附 `DISPLAY` 和 CEF 的 `--type=`），关闭应用，以及清除 CEF 缓存。它通过扫描 `/proc/*/exe` 识别 helper 进程，通过 `argv[0]` 识别应用进程；缓存路径按 `$WINEPREFIX` 下的 `drive_c/users/*/AppData/Local/bililive/User Data/Browser Cache *` 查找，只删除其中的 `GPUCache`、`Cache`、`Code Cache`、`ShaderCache`、`GrShaderCache`，不动登录态和场景配置。
 
 共享内存布局：
 

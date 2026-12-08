@@ -1,0 +1,432 @@
+#!/usr/bin/env bash
+# Control the Livehime capture helper and the Wine application processes.
+#
+# The helper keeps running in the background once started, so the application
+# can be restarted (or repaired) without asking the screen-share portal again.
+# Use this command to inspect that state, to stop the application, and to clear
+# the CEF caches that make the Livehime window render black.
+set -euo pipefail
+
+usage() {
+    cat >&2 <<'EOF'
+usage: livehime-helper <command> [args...]
+
+Helper:
+  start                 start the capture helper in the background
+  stop                  stop the capture helper
+  restart               stop the helper, then start it again
+  status                show helper, application, satellite and cache state
+  log [-n N] [--follow] show the helper log, optionally follow it
+
+Processes:
+  processes             list the Livehime and CEF processes
+  stop-app [--force]    close Livehime; --force sends SIGKILL after SIGTERM
+
+Caches:
+  clear-cache [--dry-run] [--stop-app]
+                        remove the CEF browser caches; --stop-app closes
+                        Livehime first, --dry-run only lists the directories
+EOF
+}
+
+die() {
+    echo "livehime-helper: $*" >&2
+    exit 1
+}
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+helper=${LIVEHIME_CAPTURE_BIN:-}
+if [ -z "$helper" ]; then
+    if [ -x "$script_dir/livehime-capture" ]; then
+        helper=$script_dir/livehime-capture
+    elif command -v livehime-capture >/dev/null 2>&1; then
+        helper=$(command -v livehime-capture)
+    else
+        helper=${HOME:?HOME is not set}/.local/bin/livehime-capture
+    fi
+fi
+
+state_dir=${XDG_STATE_HOME:-${HOME:?HOME is not set}/.local/state}/livehime-capture
+log=${LIVEHIME_CAPTURE_LOG:-$state_dir/helper.log}
+runtime_dir=${XDG_RUNTIME_DIR:-/tmp}
+cache_lock_dir=$runtime_dir/livehime-capture
+satellite_state=$runtime_dir/livehime-wine
+prefix=${WINEPREFIX:-${HOME:?HOME is not set}/.wine}
+
+# Every helper ends in the same file name, so match the resolved executable
+# instead of the (15 character) process name.  A helper that was replaced by a
+# reinstall still shows up as "<path> (deleted)".
+helper_pids() {
+    local entry path name pid
+    for entry in /proc/[0-9]*; do
+        [ -e "$entry/exe" ] || continue
+        path=$(readlink -- "$entry/exe" 2>/dev/null) || continue
+        path=${path% (deleted)}
+        name=${path##*/}
+        [ "$name" = "livehime-capture" ] || continue
+        pid=${entry#/proc/}
+        [ "$pid" = "$$" ] && continue
+        echo "$pid"
+    done
+}
+
+helper_running() {
+    [ -n "$(helper_pids | head -n1)" ]
+}
+
+proc_argv0() {
+    cat "/proc/$1/cmdline" 2>/dev/null | tr '\0' '\n' | head -n1 || true
+}
+
+proc_display() {
+    cat "/proc/$1/environ" 2>/dev/null \
+        | tr '\0' '\n' \
+        | sed -n 's/^DISPLAY=//p' | head -n1 || true
+}
+
+proc_cef_type() {
+    local argument
+    for argument in $(cat "/proc/$1/cmdline" 2>/dev/null | tr '\0' '\n'); do
+        case $argument in
+            --type=*)
+                echo "${argument#--type=}"
+                return
+                ;;
+        esac
+    done
+}
+
+# The application runs as livehime.exe (the UI and its crash handler) plus the
+# bililive_browser.exe CEF processes (GPU, network, renderers).
+app_pids() {
+    local entry pid name
+    for entry in /proc/[0-9]*; do
+        pid=${entry#/proc/}
+        name=$(proc_argv0 "$pid")
+        [ -n "$name" ] || continue
+        name=${name##*\\}
+        name=${name##*/}
+        name=${name,,}
+        case $name in
+            livehime.exe|bililive_browser.exe)
+                echo "$pid"
+                ;;
+        esac
+    done
+}
+
+app_running() {
+    [ -n "$(app_pids | head -n1)" ]
+}
+
+browser_cache_dirs() {
+    local root=$prefix/drive_c/users
+    [ -d "$root" ] || return 0
+    find "$root" -type d -path '*/AppData/Local/bililive/User Data/Browser Cache *' \
+        -prune -print 2>/dev/null
+}
+
+human_size() {
+    local bytes=$1
+    if [ "$bytes" -ge 1073741824 ]; then
+        awk -v b="$bytes" 'BEGIN { printf "%.1f GiB", b / 1073741824 }'
+    elif [ "$bytes" -ge 1048576 ]; then
+        awk -v b="$bytes" 'BEGIN { printf "%.1f MiB", b / 1048576 }'
+    elif [ "$bytes" -ge 1024 ]; then
+        awk -v b="$bytes" 'BEGIN { printf "%.1f KiB", b / 1024 }'
+    else
+        echo "$bytes B"
+    fi
+}
+
+dir_size() {
+    du -sb -- "$1" 2>/dev/null | cut -f1
+}
+
+wait_for_exit() {
+    local timeout=$1
+    shift
+    local deadline=$((SECONDS + timeout)) pid alive state
+    while :; do
+        alive=0
+        for pid in "$@"; do
+            [ -d "/proc/$pid" ] || continue
+            # A process that finished but is not reaped yet is still listed;
+            # treat it as gone instead of waiting for the timeout.
+            state=$(sed -n 's/^.*) \(.\).*/\1/p' "/proc/$pid/stat" 2>/dev/null || true)
+            [ "${state:-Z}" = Z ] && continue
+            alive=1
+        done
+        [ "$alive" -eq 0 ] && return 0
+        [ "$SECONDS" -ge "$deadline" ] && return 1
+        sleep 0.2
+    done
+}
+
+start_helper() {
+    [ -x "$helper" ] || die "capture helper not found or not executable: $helper"
+    if helper_running; then
+        echo "helper already running (pid $(helper_pids | tr '\n' ' ' | sed 's/ $//'))"
+        return 0
+    fi
+    mkdir -p "$state_dir"
+    mkdir -p "$cache_lock_dir" 2>/dev/null || true
+
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$helper" >>"$log" 2>&1 &
+    elif command -v nohup >/dev/null 2>&1; then
+        nohup "$helper" >>"$log" 2>&1 &
+    else
+        "$helper" >>"$log" 2>&1 &
+    fi
+
+    local attempt
+    for attempt in $(seq 1 50); do
+        helper_running && break
+        sleep 0.1
+    done
+    if ! helper_running; then
+        echo "helper did not start; recent log:" >&2
+        tail -n 5 "$log" >&2 2>/dev/null || true
+        return 1
+    fi
+    echo "started helper (pid $(helper_pids | tr '\n' ' ' | sed 's/ $//'))"
+    echo "log: $log"
+}
+
+stop_helper() {
+    local pids
+    pids=$(helper_pids)
+    if [ -z "$pids" ]; then
+        echo "helper is not running"
+        return 0
+    fi
+    # shellcheck disable=SC2086
+    kill -TERM $pids 2>/dev/null || true
+    # shellcheck disable=SC2086
+    if wait_for_exit 10 $pids; then
+        echo "stopped helper (pid $(echo $pids))"
+    else
+        # shellcheck disable=SC2086
+        kill -KILL $pids 2>/dev/null || true
+        echo "killed helper (pid $(echo $pids))"
+    fi
+}
+
+show_status() {
+    local pids display satellite_pid satellite_display frames=0
+    local app_count cache_count cache_bytes
+
+    if helper_running; then
+        echo "helper:   running (pid $(helper_pids | tr '\n' ' ' | sed 's/ $//'))"
+    else
+        echo "helper:   not running"
+    fi
+    echo "log:      $log"
+    if helper_running && [ -e /dev/shm/livehime-capture.bin ]; then
+        echo "capture:  /dev/shm/livehime-capture.bin"
+    fi
+
+    app_count=$(app_pids | wc -l)
+    if [ "$app_count" -gt 0 ]; then
+        echo "app:      $app_count process(es)"
+        for pids in $(app_pids); do
+            display=$(proc_display "$pids")
+            printf '          %6s  %s%s\n' "$pids" "${display:-?}" \
+                "$(proc_cef_type "$pids" | sed 's/^/  /')"
+        done
+    else
+        echo "app:      not running"
+    fi
+
+    if [ -r "$satellite_state/satellite" ]; then
+        read -r satellite_pid satellite_display <"$satellite_state/satellite" || true
+        if [ -n "${satellite_display:-}" ] && kill -0 "${satellite_pid:-0}" 2>/dev/null; then
+            echo "satellite: :$satellite_display (pid $satellite_pid)"
+        else
+            echo "satellite: none (stale record for :${satellite_display:-?})"
+        fi
+    else
+        echo "satellite: none"
+    fi
+
+    cache_count=0
+    cache_bytes=0
+    for pids in $(browser_cache_dirs); do
+        cache_count=$((cache_count + 1))
+        display=$(dir_size "$pids")
+        cache_bytes=$((cache_bytes + ${display:-0}))
+    done
+    echo "cache:    $cache_count browser cache dir(s), $(human_size "$cache_bytes")"
+}
+
+show_log() {
+    local lines=40 follow=0
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            -n|--lines)
+                lines=$2
+                shift 2
+                ;;
+            -f|--follow)
+                follow=1
+                shift
+                ;;
+            *)
+                die "unknown log option: $1"
+                ;;
+        esac
+    done
+    [ -f "$log" ] || die "no helper log at $log"
+    if [ "$follow" -eq 1 ]; then
+        tail -n "$lines" -f "$log"
+    else
+        tail -n "$lines" "$log"
+    fi
+}
+
+list_processes() {
+    local pid name display cef
+    local found=0
+    for pid in $(app_pids); do
+        name=$(proc_argv0 "$pid")
+        display=$(proc_display "$pid")
+        cef=$(proc_cef_type "$pid")
+        printf '%6s  %-22s %-8s %s\n' "$pid" "${name##*\\}" "${display:-?}" "$cef"
+        found=$((found + 1))
+    done
+    if [ "$found" -eq 0 ]; then
+        echo "no Livehime processes running"
+    fi
+}
+
+stop_app() {
+    local force=0
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            --force|-f)
+                force=1
+                shift
+                ;;
+            *)
+                die "unknown stop-app option: $1"
+                ;;
+        esac
+    done
+
+    local pids
+    pids=$(app_pids)
+    if [ -z "$pids" ]; then
+        echo "Livehime is not running"
+        return 0
+    fi
+
+    # shellcheck disable=SC2086
+    kill -TERM $pids 2>/dev/null || true
+    if wait_for_exit 15 $pids; then
+        echo "closed Livehime"
+        return 0
+    fi
+    if [ "$force" -eq 0 ]; then
+        die "Livehime did not exit; rerun with --force to send SIGKILL"
+    fi
+    # shellcheck disable=SC2086
+    kill -KILL $pids 2>/dev/null || true
+    echo "killed Livehime"
+}
+
+clear_cache() {
+    local dry_run=0 stop_first=0
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            --dry-run|-n)
+                dry_run=1
+                shift
+                ;;
+            --stop-app)
+                stop_first=1
+                shift
+                ;;
+            *)
+                die "unknown clear-cache option: $1"
+                ;;
+        esac
+    done
+
+    if app_running; then
+        if [ "$stop_first" -eq 1 ]; then
+            stop_app
+        else
+            die "Livehime is running; close it or pass --stop-app"
+        fi
+    fi
+
+    local cache_dir target removed=0 bytes=0 size
+    while IFS= read -r cache_dir; do
+        [ -n "$cache_dir" ] || continue
+        for target in GPUCache "Code Cache" Cache ShaderCache GrShaderCache; do
+            [ -d "$cache_dir/$target" ] || continue
+            size=$(dir_size "$cache_dir/$target")
+            size=${size:-0}
+            if [ "$dry_run" -eq 1 ]; then
+                echo "would remove $cache_dir/$target ($(human_size "$size"))"
+            else
+                rm -rf -- "$cache_dir/$target"
+                echo "removed $cache_dir/$target ($(human_size "$size"))"
+            fi
+            removed=$((removed + 1))
+            bytes=$((bytes + size))
+        done
+    done < <(browser_cache_dirs)
+
+    if [ "$removed" -eq 0 ]; then
+        echo "no CEF caches found under $prefix"
+        return 0
+    fi
+    if [ "$dry_run" -eq 1 ]; then
+        echo "would remove $removed cache dir(s), $(human_size "$bytes")"
+    else
+        echo "removed $removed cache dir(s), $(human_size "$bytes")"
+    fi
+}
+
+command=${1:-}
+[ "$#" -gt 0 ] && shift
+
+case $command in
+    start)
+        start_helper
+        ;;
+    stop)
+        stop_helper
+        ;;
+    restart)
+        stop_helper
+        start_helper
+        ;;
+    status)
+        show_status
+        ;;
+    log)
+        show_log "$@"
+        ;;
+    processes|ps)
+        list_processes
+        ;;
+    stop-app)
+        stop_app "$@"
+        ;;
+    clear-cache)
+        clear_cache "$@"
+        ;;
+    -h|--help|help|'')
+        usage
+        [ -z "$command" ] && exit 2
+        exit 0
+        ;;
+    *)
+        usage
+        die "unknown command: $command"
+        ;;
+esac

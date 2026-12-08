@@ -64,7 +64,7 @@ nix build -f default.nix dxvk-livehime --out-link result-dxvk
 nix build -f default.nix livehime-tests --out-link result-tests
 ```
 
-`result-capture/bin/` 下有 `livehime-capture` 和 `livehime-launch`；`result-dxvk/bin/dxgi.dll` 是 DXVK 输出。
+`result-capture/bin/` 下有 `livehime-capture`、`livehime-launch` 和 `livehime-helper`；`result-dxvk/bin/dxgi.dll` 是 DXVK 输出。
 
 ## 安装
 
@@ -78,23 +78,40 @@ nix build -f default.nix livehime-tests --out-link result-tests
 
 脚本会把 helper 安装到 `~/.local/bin`（可用 `LIVEHIME_BIN_DIR` 覆盖），把 DXVK 的 DLL 安装到当前 `WINEPREFIX`，并清理旧方案遗留的 shim。安装前会把原有 DLL 备份到 `system32/.livehime-backup`。恢复请用 `scripts/uninstall.sh`，见非 NixOS 指南。
 
-脚本还会安装 `livehime-launch`，并根据 Wine 生成的 Livehime 入口新建一个独立的「哔哩哔哩直播姬（PipeWire 显示器捕获）」入口，`Exec` 前加 `livehime-launch`。原「哔哩哔哩直播姬」入口保持不变；两个入口按名称区分，卸载只移除新建的入口。若当时还没有 Wine 桌面入口，脚本会提示，启动一次 Livehime 后再运行安装即可。
+脚本还会安装 `livehime-launch` 和 `livehime-helper`，并根据 Wine 生成的 Livehime 入口新建一个独立的「哔哩哔哩直播姬（PipeWire 显示器捕获）」入口，`Exec` 前加 `livehime-launch`。原「哔哩哔哩直播姬」入口保持不变；两个入口按名称区分，卸载只移除新建的入口。若当时还没有 Wine 桌面入口，脚本会提示，启动一次 Livehime 后再运行安装即可。
 
 安装器和卸载器都可以重复执行：重复安装不会重复备份或生成入口，重复卸载只删除已经存在的文件；原 Wine 入口始终不被改写。
 
 ## 运行
 
-从应用菜单打开「哔哩哔哩直播姬（PipeWire 显示器捕获）」。`livehime-launch` 会先启动 helper，再执行原来的 Wine 命令；helper 已在运行时不会重复启动。helper 的日志在 `~/.local/state/livehime-capture/helper.log`，portal 选择屏幕的对话框会由 helper 弹出。捕获分辨率变化时 helper 会随 PipeWire 的格式更新尺寸，DXVK 侧按新尺寸重建纹理，不需要重启。Livehime 退出后 helper 也会跟着结束：launcher 设置 `LIVEHIME_CAPTURE_FOLLOW=1`，helper 跟踪 `livehime.exe` 进程，消失 5 秒后退出。不能按父进程判断——Wine 的启动进程在应用就绪后就会退出。下次启动会用保存的 restore token 恢复上次共享的屏幕。
+从应用菜单打开「哔哩哔哩直播姬（PipeWire 显示器捕获）」。`livehime-launch` 会先启动 helper，再执行原来的 Wine 命令；helper 已在运行时不会重复启动。helper 的日志在 `~/.local/state/livehime-capture/helper.log`，portal 选择屏幕的对话框会由 helper 弹出。捕获分辨率变化时 helper 会随 PipeWire 的格式更新尺寸，DXVK 侧按新尺寸重建纹理，不需要重启。下次启动会用保存的 restore token 恢复上次共享的屏幕。
 
-Livehime 退出时偶尔只完成自己的收尾（界面消失、日志写下 `--- Application Exit ---`），`livehime.exe` 进程却一直挂着，helper 会一直等。launcher 因此把应用日志路径通过 `LIVEHIME_CAPTURE_EXIT_LOG` 传给 helper：日志里出现新的退出标记后，helper 等 10 秒，如果进程还在就结束残留的 `livehime.exe` 再停止捕获。正常退出仍然走进程消失那条路径。原「哔哩哔哩直播姬」入口仍然保留，适合手动启动 helper 后使用；手动运行的 helper 不跟随任何进程，用 `Ctrl+C` 或 `pkill -TERM livehime-capture` 结束。
+helper 启动后一直在后台运行，Livehime 关闭或重启都不会结束它：portal 会话、PipeWire 流和共享内存都保留着，重新打开直播姬不再弹一次屏幕共享对话框。要结束 helper，用 `livehime-helper stop`。
 
-也可以继续手动启动 helper（例如排查问题时）：
+设置 `LIVEHIME_CAPTURE_BIN` 可以覆盖 helper 路径，`LIVEHIME_CAPTURE_LOG` 可以覆盖日志路径。helper 始终输出 raw BGRA，颜色编码由预览侧的 gamma 补丁负责。
+
+### 控制命令
+
+`livehime-helper` 管理 helper 和各层进程，安装后就在 `~/.local/bin` 里，可以从任何 shell 调用：
 
 ```bash
-livehime-capture
+livehime-helper status              # helper、Livehime 进程、satellite、缓存占用
+livehime-helper start | stop | restart
+livehime-helper log -n 100          # 查看 helper 日志，-f 持续跟随
+livehime-helper processes           # 列出 livehime.exe 与 CEF 进程及其 DISPLAY
+livehime-helper stop-app            # 关闭 Livehime（TERM），--force 追加 KILL
+livehime-helper clear-cache         # 清除 CEF 缓存；--dry-run 只列出，--stop-app 先关应用
 ```
 
-然后直接用原菜单入口或命令行启动 Livehime；launcher 会检测到已有实例。设置 `LIVEHIME_CAPTURE_BIN` 可以覆盖 helper 路径，`LIVEHIME_CAPTURE_LOG` 可以覆盖日志路径。helper 始终输出 raw BGRA，颜色编码由预览侧的 gamma 补丁负责。
+### 黑窗与缓存
+
+直播姬的主窗口偶尔会整片发黑，只剩黑底和一条分隔线：CEF 的缓存坏掉以后界面贴图全部丢失，DXVK 侧的 HUD 还照常显示，看起来像是渲染管线出了问题。此时先关掉 Livehime，再执行：
+
+```bash
+livehime-helper clear-cache
+```
+
+命令会删除 `Browser Cache */` 下的 `GPUCache`、`Cache`、`Code Cache`、`ShaderCache`、`GrShaderCache`，登录状态、场景和设置都不受影响。清完仍然发黑就关掉直播姬再打开一次。缓存出问题通常来自进程被强杀时正在写缓存，所以尽量用 `livehime-helper stop-app` 关闭，而不是直接 `kill -9`。
 
 ### 平铺式合成器
 
@@ -113,7 +130,7 @@ satellite 会把 Wine 的每个子表面提升成独立 Wayland 顶层，其中�
 ## 目录
 
 - `src/capture/`：PipeWire helper
-- `src/runtime/`：自动拉起 helper 的 launcher
+- `src/runtime/`：自动拉起 helper 的 launcher，以及 `livehime-helper` 控制命令
 - `patches/dxvk/`：DXVK 直连 duplication 与预览 gamma 补丁
 - `nix/`、`default.nix`、`flake.nix`：构建描述
 - `Makefile`、`scripts/build-dxvk.sh`：非 NixOS 构建入口

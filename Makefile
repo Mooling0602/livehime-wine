@@ -20,6 +20,8 @@ CAPTURE_LIBS := $(shell $(PKG_CONFIG) --libs $(CAPTURE_DEPS) 2>/dev/null)
 CAPTURE_BIN := build/capture/bin/livehime-capture
 LAUNCHER := src/runtime/livehime-launch
 LAUNCHER_BIN := build/capture/bin/livehime-launch
+CONTROL := src/runtime/livehime-helper
+CONTROL_BIN := build/capture/bin/livehime-helper
 
 MINGW_CC ?= x86_64-w64-mingw32-gcc
 TEST_SRCS := dxgi-factory-test dxgi-obs-test monitor-test swapchain-test
@@ -30,13 +32,17 @@ TEST_LIBS := -ld3d11 -ldxgi -ldxguid -lole32 -luuid
 
 all: capture
 
-capture: $(CAPTURE_BIN) $(LAUNCHER_BIN)
+capture: $(CAPTURE_BIN) $(LAUNCHER_BIN) $(CONTROL_BIN)
 
 $(CAPTURE_BIN): src/capture/livehime-capture.c | check-deps
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CAPTURE_CFLAGS) -o $@ $< $(LDFLAGS) $(CAPTURE_LIBS) -lm
 
 $(LAUNCHER_BIN): $(LAUNCHER)
+	@mkdir -p $(dir $@)
+	install -m 755 $< $@
+
+$(CONTROL_BIN): $(CONTROL)
 	@mkdir -p $(dir $@)
 	install -m 755 $< $@
 
@@ -58,10 +64,11 @@ check-mingw:
 	@command -v "$(MINGW_CC)" >/dev/null 2>&1 || { \
 		echo "error: $(MINGW_CC) not found; install mingw-w64" >&2; exit 1; }
 
-install: $(CAPTURE_BIN) $(LAUNCHER_BIN)
+install: $(CAPTURE_BIN) $(LAUNCHER_BIN) $(CONTROL_BIN)
 	install -d "$(DESTDIR)$(BINDIR)"
 	install -m 755 "$(CAPTURE_BIN)" "$(DESTDIR)$(BINDIR)/livehime-capture"
 	install -m 755 "$(LAUNCHER_BIN)" "$(DESTDIR)$(BINDIR)/livehime-launch"
+	install -m 755 "$(CONTROL_BIN)" "$(DESTDIR)$(BINDIR)/livehime-helper"
 
 clean:
 	rm -rf build/capture build/tests

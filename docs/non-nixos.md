@@ -7,6 +7,7 @@
 ```text
 build/capture/bin/livehime-capture
 build/capture/bin/livehime-launch
+build/capture/bin/livehime-helper
 build/dxvk/bin/dxgi.dll
 build/dxvk/bin/d3d11.dll
 build/dxvk/bin/d3d10core.dll
@@ -143,7 +144,7 @@ wineboot -u
 脚本会：
 
 - 把 helper 安装到 `~/.local/bin/livehime-capture`；
-- 把 `livehime-launch` 安装到 `~/.local/bin/livehime-launch`；
+- 把 `livehime-launch` 和 `livehime-helper` 安装到 `~/.local/bin`；
 - 把 `dxgi.dll`、`d3d11.dll`、`d3d10core.dll`、`d3d9.dll` 复制到 prefix 的 `system32`；
 - 首次安装时把原有 DLL 备份到 `system32/.livehime-backup`；
 - 清理旧方案的 `lhd.dll`；
@@ -172,7 +173,21 @@ wine reg query 'HKCU\Software\Wine\DllOverrides' /v dxgi
 
 从应用菜单打开「哔哩哔哩直播姬（PipeWire 显示器捕获）」。launcher 会启动 helper，portal 随后要求选择共享屏幕；选择 Livehime 所在显示器，Livehime 会同时启动。helper 已在运行时，launcher 不会重复启动它。原「哔哩哔哩直播姬」入口保持可用，适合先手动启动 helper 再打开。
 
-helper 日志默认写到 `~/.local/state/livehime-capture/helper.log`。捕获分辨率变化时 helper 与 DXVK 会自行跟进，不需要重启。也可以继续手动启动 helper：从菜单启动时 helper 跟随 Livehime 一起退出；手动启动的 helper 不跟随，用 `Ctrl+C` 或 `pkill -TERM livehime-capture` 结束。
+helper 日志默认写到 `~/.local/state/livehime-capture/helper.log`。捕获分辨率变化时 helper 与 DXVK 会自行跟进，不需要重启。helper 启动后一直在后台运行，关闭或重启 Livehime 都不会结束它，重新打开直播姬不需要再选一次共享屏幕。
+
+`livehime-helper` 是它的控制命令，安装后即可在任何 shell 里使用：
+
+```bash
+livehime-helper status          # helper、Livehime 进程、satellite、缓存占用
+livehime-helper start | stop | restart
+livehime-helper processes       # livehime.exe 与 CEF 进程及其 DISPLAY
+livehime-helper stop-app        # 关闭 Livehime，--force 追加 KILL
+livehime-helper clear-cache     # 清 CEF 缓存，--dry-run 只列出
+```
+
+界面整片发黑、只剩黑底和一条分隔线时，先按 CEF 缓存损坏处理：`livehime-helper stop-app`，再 `livehime-helper clear-cache`，然后重新打开；清完仍然发黑就再关掉重开一次。命令只删除 `Browser Cache */` 下的 `GPUCache`、`Cache`、`Code Cache`、`ShaderCache`、`GrShaderCache`，登录状态和场景配置不受影响。
+
+也可以手动启动 helper（例如排查问题）：
 
 ```bash
 export WINEPREFIX="$HOME/.wine-livehime"
@@ -239,7 +254,7 @@ export WINEPREFIX="$HOME/.wine-livehime"
 ./scripts/uninstall.sh
 ```
 
-脚本会恢复 `.livehime-backup` 中的原 DLL、删除 native overrides 和 helper。同时删除安装器新建的「（PipeWire 显示器捕获）」入口和 `livehime-launch`；Wine 生成的原始「哔哩哔哩直播姬」入口不会被改动。如果没有备份目录，它不会删除现有 DLL，只移除 helper；此时请手动恢复 prefix，或运行 `wineboot -u` 后重新建立 prefix。
+脚本会恢复 `.livehime-backup` 中的原 DLL、删除 native overrides 和 helper。同时删除安装器新建的「（PipeWire 显示器捕获）」入口、`livehime-launch` 和 `livehime-helper`；Wine 生成的原始「哔哩哔哩直播姬」入口不会被改动。如果没有备份目录，它不会删除现有 DLL，只移除 helper；此时请手动恢复 prefix，或运行 `wineboot -u` 后重新建立 prefix。
 
 ## 9. 与 Nix 构建的关系
 

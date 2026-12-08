@@ -20,6 +20,7 @@ pkgs.stdenv.mkDerivation {
     runHook preInstall
     install -Dm755 livehime-capture $out/bin/livehime-capture
     install -Dm755 runtime/livehime-launch $out/bin/livehime-launch
+    install -Dm755 runtime/livehime-helper $out/bin/livehime-helper
     ln -s ${pkgs.xwayland-satellite}/bin/xwayland-satellite $out/bin/xwayland-satellite
     runHook postInstall
   '';

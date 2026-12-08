@@ -25,6 +25,7 @@ else
 fi
 test -x "$capture_root/bin/livehime-capture" || { echo "missing $capture_root/bin/livehime-capture" >&2; exit 1; }
 test -x "$capture_root/bin/livehime-launch" || { echo "missing $capture_root/bin/livehime-launch" >&2; exit 1; }
+test -x "$capture_root/bin/livehime-helper" || { echo "missing $capture_root/bin/livehime-helper" >&2; exit 1; }
 test -d "$system32" || { echo "not a Wine prefix: $prefix" >&2; exit 1; }
 
 install_if_changed() {
@@ -39,6 +40,7 @@ install_if_changed() {
 
 install_if_changed "$capture_root/bin/livehime-capture" "$bindir/livehime-capture" 755
 install_if_changed "$capture_root/bin/livehime-launch" "$bindir/livehime-launch" 755
+install_if_changed "$capture_root/bin/livehime-helper" "$bindir/livehime-helper" 755
 if [ -x "$capture_root/bin/xwayland-satellite" ]; then
   install_if_changed "$capture_root/bin/xwayland-satellite" "$bindir/xwayland-satellite" 755
 fi
@@ -78,6 +80,7 @@ fi
 
 echo "installed helper: $bindir/livehime-capture"
 echo "installed launcher: $bindir/livehime-launch"
+echo "installed control command: $bindir/livehime-helper"
 echo "installed DXVK into: $prefix"
 echo "backup: $backup"
 echo "start '哔哩哔哩直播姬（PipeWire 显示器捕获）' from the menu; the launcher starts the helper"
