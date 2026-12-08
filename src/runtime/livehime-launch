@@ -180,7 +180,36 @@ fi
 #
 # Wine's launcher exits once the application is up, so the helper watches the
 # livehime.exe process itself and stops after it goes away.
+#
+# Livehime occasionally finishes its own shutdown and still leaves the process
+# behind, so the helper also follows the application log: a fresh
+# "Application Exit" marker ends the capture even when the process never leaves.
+exit_log=${LIVEHIME_CAPTURE_EXIT_LOG:-}
+if [ -z "$exit_log" ]; then
+    wine_prefix=${WINEPREFIX:-}
+    if [ -z "$wine_prefix" ]; then
+        for argument in "$@"; do
+            case "$argument" in
+                WINEPREFIX=*)
+                    wine_prefix=${argument#WINEPREFIX=}
+                    ;;
+            esac
+        done
+    fi
+    wine_prefix=${wine_prefix:-${HOME:?HOME is not set}/.wine}
+    exit_log="$wine_prefix/drive_c/users/${USER:-$(id -un)}/AppData/Local/bililive/User Data/bililive_debug.log"
+    if [ ! -f "$exit_log" ]; then
+        for candidate in "$wine_prefix"/drive_c/users/*/AppData/Local/bililive/User\ Data/bililive_debug.log; do
+            if [ -f "$candidate" ]; then
+                exit_log=$candidate
+                break
+            fi
+        done
+    fi
+fi
+
 export LIVEHIME_CAPTURE_FOLLOW=1
+export LIVEHIME_CAPTURE_EXIT_LOG=$exit_log
 
 if command -v setsid >/dev/null 2>&1; then
     setsid "$helper" >>"$log" 2>&1 &
@@ -191,5 +220,6 @@ else
 fi
 
 unset LIVEHIME_CAPTURE_FOLLOW
+unset LIVEHIME_CAPTURE_EXIT_LOG
 
 exec "$@"

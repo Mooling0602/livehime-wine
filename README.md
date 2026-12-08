@@ -112,6 +112,12 @@ Livehime 退出后 helper 也会跟着结束：launcher 设置 `LIVEHIME_CAPTURE
 helper 跟踪 `livehime.exe` 进程，消失 5 秒后退出。不能按父进程判断——Wine 的
 启动进程在应用就绪后就会退出。下次启动会用保存的 restore token 恢复上次
 共享的屏幕。
+
+Livehime 退出时偶尔只完成自己的收尾（界面消失、日志写下
+`--- Application Exit ---`），`livehime.exe` 进程却一直挂着，helper 会一直等。
+launcher 因此把应用日志路径通过 `LIVEHIME_CAPTURE_EXIT_LOG` 传给 helper：
+日志里出现新的退出标记后，helper 等 10 秒，如果进程还在就结束残留的
+`livehime.exe` 再停止捕获。正常退出仍然走进程消失那条路径。
 原「哔哩哔哩直播姬」入口仍然保留，适合手动启动 helper 后使用；手动运行的
 helper 不跟随任何进程，用 `Ctrl+C` 或 `pkill -TERM livehime-capture` 结束。
 

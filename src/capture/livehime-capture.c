@@ -98,17 +98,23 @@ static int lock_fd = -1;
  * leave the variable unset and capture until they are stopped. */
 #define FOLLOW_STARTUP_SECONDS 120
 #define FOLLOW_GRACE_SECONDS 5
+#define EXIT_GRACE_SECONDS 10
 
-static int livehime_running(void)
+/* Collect the processes of the Windows application.  argv0 is matched instead
+ * of the whole command line so shells and log tail commands that merely
+ * mention the name are ignored.  The crash handler and other children also run
+ * livehime.exe; they are skipped unless the caller wants every process. */
+static int livehime_collect(pid_t *pids, int count, int include_children)
 {
     DIR *dir;
     struct dirent *entry;
+    int found = 0;
 
     dir = opendir("/proc");
     if (!dir)
         return 0;
 
-    while ((entry = readdir(dir)) != NULL)
+    while (found < count && (entry = readdir(dir)) != NULL)
     {
         char path[64];
         char buffer[512];
@@ -131,16 +137,11 @@ static int livehime_running(void)
             continue;
         buffer[length] = '\0';
 
-        /* Only the executable itself counts.  Matching the whole command
-         * line would also hit shells, editors and log tail commands that
-         * merely mention the name. */
         argv0_length = strnlen(buffer, (size_t)length);
         if (argv0_length < 12
                 || strcasecmp(buffer + argv0_length - 12, "livehime.exe") != 0)
             continue;
 
-        /* The crash handler and other children also run livehime.exe; only
-         * the application process counts. */
         for (offset = argv0_length + 1; offset < (size_t)length; )
         {
             const char *arg = buffer + offset;
@@ -153,15 +154,78 @@ static int livehime_running(void)
             }
             offset += arg_length + 1;
         }
-        if (helper)
+        if (helper && !include_children)
             continue;
 
-        closedir(dir);
-        return 1;
+        pids[found++] = (pid_t)strtol(entry->d_name, NULL, 10);
     }
 
     closedir(dir);
+    return found;
+}
+
+static int livehime_running(void)
+{
+    pid_t pid;
+    return livehime_collect(&pid, 1, 0) > 0;
+}
+
+/* Livehime occasionally finishes its own shutdown without the process going
+ * away: the UI is gone and the log says "Application Exit", but Wine keeps the
+ * process (and the prefix locks) alive.  Capture cannot follow a process that
+ * never leaves, so the launcher passes the application log and the helper
+ * treats a fresh exit marker as a real exit. */
+static int exit_log_fd = -1;
+static off_t exit_log_offset;
+
+static int exit_log_open(const char *path)
+{
+    struct stat st;
+
+    exit_log_fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (exit_log_fd < 0)
+        return -1;
+    if (fstat(exit_log_fd, &st) < 0)
+    {
+        close(exit_log_fd);
+        exit_log_fd = -1;
+        return -1;
+    }
+    exit_log_offset = st.st_size;
     return 0;
+}
+
+static int exit_log_seen(void)
+{
+    static const char marker[] = "--- Application Exit ---";
+    char buffer[4096];
+    struct stat st;
+    off_t offset = exit_log_offset;
+    ssize_t length;
+    int seen = 0;
+
+    if (exit_log_fd < 0)
+        return 0;
+    if (fstat(exit_log_fd, &st) < 0)
+        return 0;
+    if (st.st_size < offset)
+        offset = 0;
+
+    while (offset < st.st_size)
+    {
+        if (lseek(exit_log_fd, offset, SEEK_SET) < 0)
+            break;
+        length = read(exit_log_fd, buffer, sizeof(buffer) - 1);
+        if (length <= 0)
+            break;
+        buffer[length] = '\0';
+        if (strstr(buffer, marker))
+            seen = 1;
+        offset += length;
+    }
+
+    exit_log_offset = offset;
+    return seen;
 }
 
 /* How long the portal may take to answer a request, in seconds.  The same
@@ -719,8 +783,11 @@ int main(int argc, char **argv)
 {
     struct portal portal = {0};
     const char *follow_env;
+    const char *exit_log_path = NULL;
     int follow, seen = 0;
+    int app_exited = 0;
     time_t deadline = 0, missing_since = 0;
+    time_t exited_at = 0;
     int lock_status;
     (void)argc; (void)argv;
 
@@ -732,6 +799,7 @@ int main(int argc, char **argv)
     follow = follow_env && strcmp(follow_env, "1") == 0;
     if (follow)
     {
+        exit_log_path = getenv("LIVEHIME_CAPTURE_EXIT_LOG");
         fprintf(stderr, "following the livehime process\n");
         deadline = time(NULL) + FOLLOW_STARTUP_SECONDS;
     }
@@ -751,7 +819,33 @@ int main(int argc, char **argv)
     {
         if (follow)
         {
-            if (livehime_running())
+            if (exit_log_fd < 0 && exit_log_path && *exit_log_path)
+            {
+                if (exit_log_open(exit_log_path) == 0)
+                    fprintf(stderr, "following application log %s\n", exit_log_path);
+            }
+            if (!app_exited && exit_log_seen())
+            {
+                app_exited = 1;
+                exited_at = time(NULL);
+                fprintf(stderr, "livehime reported application exit\n");
+            }
+            if (app_exited)
+            {
+                if (time(NULL) - exited_at >= EXIT_GRACE_SECONDS)
+                {
+                    pid_t lingering[16];
+                    int count = livehime_collect(lingering, 16, 1);
+                    int index;
+
+                    for (index = 0; index < count; index++)
+                        kill(lingering[index], SIGTERM);
+                    if (count > 0)
+                        fprintf(stderr, "terminated %d process(es) left by the application\n", count);
+                    break;
+                }
+            }
+            else if (livehime_running())
             {
                 seen = 1;
                 missing_since = 0;
@@ -778,6 +872,8 @@ int main(int argc, char **argv)
     }
 
     fprintf(stderr, "captured %llu frames\n", (unsigned long long)capture.frames);
+    if (exit_log_fd >= 0)
+        close(exit_log_fd);
     if (capture.header)
     {
         capture.header->magic = 0;
