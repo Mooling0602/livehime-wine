@@ -121,11 +121,13 @@ livehime-helper clear-cache
 
 ### 平铺式合成器
 
-wlroots 系的平铺合成器（Umbriel、sway、Hyprland 等）自带的 Xwayland 会裁掉 Wine 的 offscreen swapchain 呈现，Livehime 主窗口整片发黑，CEF 界面一帧都不出。launcher 在这种环境下会单独启动一台 `xwayland-satellite`，用它分配到的 display 运行 Wine；display 号和 pid 记录在 `$XDG_RUNTIME_DIR/livehime-wine/satellite`，下次启动复用同一台服务器，不占用固定编号。
+wlroots 系的平铺合成器（sway、Hyprland 等）自带的 Xwayland 会裁掉 Wine 的 offscreen swapchain 呈现，Livehime 主窗口整片发黑，CEF 界面一帧都不出。launcher 在这种环境下会单独启动一台 `xwayland-satellite`，用它分配到的 display 运行 Wine；display 号和 pid 记录在 `$XDG_RUNTIME_DIR/livehime-wine/satellite`，下次启动复用同一台服务器，不占用固定编号。Umbriel 是例外：它自己的 Xwayland 能正常呈现 Livehime，并排启动的 satellite 反而一帧画面都交不出来，所以 launcher 在 Umbriel 下直接用会话显示。
+
+双显卡机器上 DXVK 选中哪块 GPU 同样决定画面：落在 Intel 核显上时 present 只出黑帧，Livehime 表现为整片黑或整片白，测试程序读回的像素是正确的绿色、屏幕上却是黑的；把 `DXVK_FILTER_DEVICE_NAME` 设成 `NVIDIA` 后正常。launcher 目前不自动选择，遇到这种情况在启动环境里设置该变量即可。
 
 satellite 会把 Wine 的每个子表面提升成独立 Wayland 顶层，Livehime 退出后这些顶层不会跟着消失，下次启动时就会以无标题黑窗的形式盖在预览画布上。launcher 在启动新实例之前连上 Umbriel 的 IPC（端点取自 `WAYLAND_DISPLAY` 或 `UMBRIEL_SOCKET`，两者都没有时退回 `$XDG_RUNTIME_DIR/umbriel-wayland-0.sock`），把上一次遗留的无标题顶层关掉，过程写入 `$XDG_RUNTIME_DIR/livehime-wine/stray-windows.log`；新实例自己的窗口不会被动到，否则会直接把应用关掉。桌面入口可以安全地重复点击：launcher 发现 Livehime 已经在运行，就清理遗留顶层并把主窗口提到前面，不再开第二个实例；如果进程在但没有窗口，会先等它加载，等不到就把它停掉再重新启动。`LIVEHIME_REUSE_RUNNING=0` 关闭复用行为。
 
-已经有正常呈现的桌面不需要这一步：KDE Plasma 与 GNOME 自带的 Xwayland 正常，niri 从 25.08 起默认就用 `xwayland-satellite`（launcher 看到 `NIRI_SOCKET` 且已经导出 `DISPLAY` 时直接跳过），这两种情况下 launcher 不做任何改动。`LIVEHIME_SATELLITE=on|off` 可以强制开关，`LIVEHIME_SATELLITE_BIN` 指定 satellite 二进制，`LIVEHIME_SATELLITE_WINDOWS=off` 跳过多余顶层的清理。
+已经有正常呈现的桌面不需要这一步：KDE Plasma 与 GNOME 自带的 Xwayland 正常，niri 从 25.08 起默认就用 `xwayland-satellite`（launcher 看到 `NIRI_SOCKET` 且已经导出 `DISPLAY` 时直接跳过），Umbriel 则直接用会话显示，这些情况下 launcher 不做任何改动。`LIVEHIME_SATELLITE=on|off` 可以强制开关，`LIVEHIME_SATELLITE_BIN` 指定 satellite 二进制，`LIVEHIME_SATELLITE_WINDOWS=off` 跳过多余顶层的清理。
 
 ## 预览 gamma
 
