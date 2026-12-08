@@ -175,7 +175,7 @@ wine reg query 'HKCU\Software\Wine\DllOverrides' /v dxgi
 
 helper 日志默认写到 `~/.local/state/livehime-capture/helper.log`。捕获分辨率变化时 helper 与 DXVK 会自行跟进，不需要重启。helper 启动后一直在后台运行，关闭或重启 Livehime 都不会结束它，重新打开直播姬不需要再选一次共享屏幕。
 
-`livehime-helper` 是它的控制命令，安装后即可在任何 shell 里使用：
+`livehime-helper` 是它的控制命令，安装后即可在任何 shell 里使用；如果 `PATH` 里没有 `~/.local/bin`，先把这个目录加进去（fish 用 `fish_add_path ~/.local/bin`），否则只能写全路径调用。安装脚本发现目录不在 `PATH` 时会给出警告。
 
 ```bash
 livehime-helper status          # helper、Livehime 进程、satellite、缓存占用

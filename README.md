@@ -92,7 +92,7 @@ helper 启动后一直在后台运行，Livehime 关闭或重启都不会结束�
 
 ### 控制命令
 
-`livehime-helper` 管理 helper 和各层进程，安装后就在 `~/.local/bin` 里，可以从任何 shell 调用：
+`livehime-helper` 管理 helper 和各层进程，安装后就在 `~/.local/bin` 里，可以从任何 shell 调用；如果 shell 的 `PATH` 还没包含这个目录（NixOS 上的 fish 常见），先加一下（fish 用 `fish_add_path ~/.local/bin`，bash/zsh 把 `export PATH="$HOME/.local/bin:$PATH"` 写进 rc 文件），`scripts/install.sh` 安装时也会提示：
 
 ```bash
 livehime-helper status              # helper、Livehime 进程、satellite、缓存占用

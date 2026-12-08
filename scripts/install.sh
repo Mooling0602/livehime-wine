@@ -81,6 +81,10 @@ fi
 echo "installed helper: $bindir/livehime-capture"
 echo "installed launcher: $bindir/livehime-launch"
 echo "installed control command: $bindir/livehime-helper"
+case ":$PATH:" in
+  *":$bindir:"*) ;;
+  *) echo "warning: $bindir is not on PATH; add it so livehime-helper can be run by name" >&2 ;;
+esac
 echo "installed DXVK into: $prefix"
 echo "backup: $backup"
 echo "start '哔哩哔哩直播姬（PipeWire 显示器捕获）' from the menu; the launcher starts the helper"
