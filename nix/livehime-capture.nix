@@ -7,7 +7,7 @@ pkgs.stdenv.mkDerivation {
   src = ../src;
 
   nativeBuildInputs = [ pkgs.pkg-config ];
-  buildInputs = [ pkgs.pipewire pkgs.pipewire.dev pkgs.glib pkgs.libx11 pkgs.xwayland-satellite ];
+  buildInputs = [ pkgs.pipewire pkgs.pipewire.dev pkgs.glib pkgs.libx11 ];
 
   buildPhase = ''
     runHook preBuild
@@ -24,7 +24,6 @@ pkgs.stdenv.mkDerivation {
     install -Dm755 livehime-overlay-hide $out/bin/livehime-overlay-hide
     install -Dm755 runtime/livehime-launch $out/bin/livehime-launch
     install -Dm755 runtime/livehime-helper $out/bin/livehime-helper
-    ln -s ${pkgs.xwayland-satellite}/bin/xwayland-satellite $out/bin/xwayland-satellite
     runHook postInstall
   '';
 

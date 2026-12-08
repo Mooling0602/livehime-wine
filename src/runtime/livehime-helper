@@ -15,7 +15,7 @@ Helper:
   start                 start the capture helper in the background
   stop                  stop the capture helper
   restart               stop the helper, then start it again
-  status                show helper, application, satellite and cache state
+  status                show helper, application and cache state
   log [-n N] [--follow] show the helper log, optionally follow it
 
 Processes:
@@ -51,7 +51,6 @@ state_dir=${XDG_STATE_HOME:-${HOME:?HOME is not set}/.local/state}/livehime-capt
 log=${LIVEHIME_CAPTURE_LOG:-$state_dir/helper.log}
 runtime_dir=${XDG_RUNTIME_DIR:-/tmp}
 cache_lock_dir=$runtime_dir/livehime-capture
-satellite_state=$runtime_dir/livehime-wine
 prefix=${WINEPREFIX:-${HOME:?HOME is not set}/.wine}
 
 # Every helper ends in the same file name, so match the resolved executable
@@ -215,7 +214,7 @@ stop_helper() {
 }
 
 show_status() {
-    local pids display satellite_pid satellite_display
+    local pids display
     local app_count cache_dir cache_size cache_count cache_bytes
 
     if helper_running; then
@@ -238,17 +237,6 @@ show_status() {
         done
     else
         echo "app:      not running"
-    fi
-
-    if [ -r "$satellite_state/satellite" ]; then
-        read -r satellite_pid satellite_display <"$satellite_state/satellite" || true
-        if [ -n "${satellite_display:-}" ] && kill -0 "${satellite_pid:-0}" 2>/dev/null; then
-            echo "satellite: :$satellite_display (pid $satellite_pid)"
-        else
-            echo "satellite: none (stale record for :${satellite_display:-?})"
-        fi
-    else
-        echo "satellite: none"
     fi
 
     cache_count=0

@@ -60,8 +60,7 @@ if [ -z "$livehime_compositor_display" ] && [ -z "$livehime_compositor_socket" ]
 fi
 
 # Starting a second Livehime fights over the CEF profile and comes up black, so
-# reveal the running window instead.  Close the stray toplevels that
-# xwayland-satellite leaves above it while we are there.
+# reveal the running window instead.
 proc_argv0() {
     local name=
     { IFS= read -r -d '' name <"/proc/$1/cmdline"; } 2>/dev/null || true
@@ -110,7 +109,7 @@ livehime_stop_stuck() {
 if [ "${LIVEHIME_REUSE_RUNNING:-1}" != 0 ] \
         && command -v umbriel >/dev/null 2>&1 \
         && command -v python3 >/dev/null 2>&1; then
-    livehime_windows=$(env \
+    livehime_window_id=$(env \
         ${livehime_compositor_display:+WAYLAND_DISPLAY="$livehime_compositor_display"} \
         ${livehime_compositor_socket:+UMBRIEL_SOCKET="$livehime_compositor_socket"} \
         umbriel windows --json 2>/dev/null | python3 -c '
@@ -122,27 +121,8 @@ except Exception:
     sys.exit(0)
 
 titled = [w for w in windows if w.get("app_id") == "livehime.exe" and w.get("title")]
-if not titled:
-    sys.exit(0)
-
-for window in windows:
-    if window.get("app_id") == "livehime.exe" and not window.get("title"):
-        print("stray", window.get("id", ""))
-print("window", titled[0].get("id", ""))
+print(titled[0].get("id", "") if titled else "")
 ' 2>/dev/null)
-    livehime_window_id=
-    if [ -n "$livehime_windows" ]; then
-        while read -r livehime_kind livehime_id; do
-            case $livehime_kind in
-                stray)
-                    umbriel msg window-close "$livehime_id" >/dev/null 2>&1 || true
-                    ;;
-                window)
-                    livehime_window_id=$livehime_id
-                    ;;
-            esac
-        done <<<"$livehime_windows"
-    fi
     if [ -z "$livehime_window_id" ] && livehime_app_running; then
         # The previous click may still be loading the UI; give it a moment
         # instead of starting a second instance on the same CEF profile.
@@ -176,123 +156,10 @@ print(titled[0].get("id", "") if titled else "")
     fi
 fi
 
-# Tiling Wayland compositors clip Wine's offscreen swapchain presentation, so
-# Livehime comes up as an all-black window.  A private xwayland-satellite server
-# presents the same windows correctly.  KDE and GNOME ship their own Xwayland
-# handling and keep the session display, and so does Umbriel: a satellite
-# started next to it never presents Livehime's UI, while the session display
-# renders it.
-satellite_wanted() {
-    case "${LIVEHIME_SATELLITE:-auto}" in
-        on)
-            return 0
-            ;;
-        off)
-            return 1
-            ;;
-    esac
-
-    [ "${XDG_SESSION_TYPE:-}" = wayland ] || return 1
-
-    local desktop=${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_DESKTOP:-}
-    desktop=${desktop,,}
-    case "$desktop" in
-        *kde*|*plasma*|*gnome*|*umbriel*)
-            return 1
-            ;;
-    esac
-
-    # niri runs xwayland-satellite itself since 25.08 and already exports its
-    # display, so another server would only duplicate it.
-    if [ -n "${NIRI_SOCKET:-}" ] && [ -n "${DISPLAY:-}" ]; then
-        return 1
-    fi
-    return 0
-}
-
-satellite_state=${XDG_RUNTIME_DIR:-/tmp}/livehime-wine
-satellite_display=
-
-if satellite_wanted; then
-    satellite_bin=${LIVEHIME_SATELLITE_BIN:-}
-    if [ -z "$satellite_bin" ] && [ -x "$script_dir/xwayland-satellite" ]; then
-        satellite_bin=$script_dir/xwayland-satellite
-    fi
-    if [ -z "$satellite_bin" ] && command -v xwayland-satellite >/dev/null 2>&1; then
-        satellite_bin=$(command -v xwayland-satellite)
-    fi
-    if [ -n "$satellite_bin" ] && mkdir -p "$satellite_state" 2>/dev/null; then
-        # Reuse the server of an earlier launch: its display number is recorded
-        # next to the pid, so it never collides with the session's own Xwayland.
-        if [ -r "$satellite_state/satellite" ]; then
-            read -r saved_pid saved_display <"$satellite_state/satellite" || true
-            if [ -n "${saved_display:-}" ] && kill -0 "${saved_pid:-0}" 2>/dev/null \
-                    && [ -S "/tmp/.X11-unix/X$saved_display" ]; then
-                satellite_display=$saved_display
-            fi
-        fi
-
-        if [ -z "$satellite_display" ]; then
-            for candidate in $(seq 12 99); do
-                [ -e "/tmp/.X11-unix/X$candidate" ] && continue
-                [ -e "/tmp/.X$candidate-lock" ] && continue
-                satellite_display=$candidate
-                break
-            done
-            if [ -n "$satellite_display" ]; then
-                setsid "$satellite_bin" ":$satellite_display" \
-                    >>"$satellite_state/satellite.log" 2>&1 &
-                printf '%s %s\n' "$!" "$satellite_display" \
-                    >"$satellite_state/satellite"
-                for _ in $(seq 1 50); do
-                    [ -S "/tmp/.X11-unix/X$satellite_display" ] && break
-                    sleep 0.1
-                done
-                if [ ! -S "/tmp/.X11-unix/X$satellite_display" ]; then
-                    echo "livehime-launch: xwayland-satellite did not come up on :$satellite_display" >&2
-                    satellite_display=
-                fi
-            fi
-        fi
-    fi
-fi
-
-if [ -n "$satellite_display" ]; then
-    export DISPLAY=:$satellite_display
-    # Keep Wine on the X11 driver: the Windows application is X11-only here and
-    # the native Wayland driver is not able to host its CEF user interface yet.
-    unset WAYLAND_DISPLAY
-
-    # xwayland-satellite promotes every Wine child surface to a Wayland toplevel
-    # and leaves those toplevels behind when Livehime exits; on the next start
-    # they cover the preview as untitled black windows.  Close the leftovers
-    # before the application starts, so the new instance's own windows are never
-    # touched: closing those makes Livehime shut down cleanly by itself.
-    if [ "${LIVEHIME_SATELLITE_WINDOWS:-auto}" != off ] \
-            && command -v umbriel >/dev/null 2>&1 \
-            && command -v python3 >/dev/null 2>&1; then
-        livehime_leftovers=$(env \
-            ${livehime_compositor_display:+WAYLAND_DISPLAY="$livehime_compositor_display"} \
-            ${livehime_compositor_socket:+UMBRIEL_SOCKET="$livehime_compositor_socket"} \
-            umbriel windows --json 2>/dev/null | python3 -c '
-import json, sys
-
-try:
-    windows = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-
-for window in windows:
-    if window.get("app_id") == "livehime.exe" and not window.get("title"):
-        print(window.get("id", ""))
-' 2>/dev/null)
-        for livehime_id in $livehime_leftovers; do
-            umbriel msg window-close "$livehime_id" >/dev/null 2>&1 || true
-            echo "$(date +%H:%M:%S) closed leftover toplevel $livehime_id" \
-                >>"$satellite_state/stray-windows.log"
-        done
-    fi
-fi
+# Wine runs on the session's own Xwayland: KDE, GNOME, niri and Umbriel all
+# present Livehime's offscreen swapchain correctly there.  A private
+# xwayland-satellite server used to cover wlroots tiling compositors, but it
+# never presented Livehime's window, so it is gone.
 
 # The helper uses its own flock, so a second launch exits immediately without
 # touching the shared-memory file. Do not wait for the portal here: the dialog

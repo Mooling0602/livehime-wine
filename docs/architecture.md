@@ -16,7 +16,7 @@ helper 不跟踪 `livehime.exe`：启动后它一直在后台运行，只有 `SI
 
 ### livehime-overlay-hide
 
-预览遮罩清理器，由 launcher 在启动 Livehime 的同时拉起，连的是 Wine 实际使用的 `DISPLAY`（satellite 模式下就是 satellite 自己的 display）。它订阅根窗口的 `SubstructureNotifyMask`，每来一个 `MapNotify` 以及每两秒一次的全量扫描都会检查根窗口的子窗：`override_redirect` 为真、`WM_CLASS` 是 `livehime.exe`、设了 `WM_TRANSIENT_FOR`、并且恰好只有一个同尺寸且非 override-redirect 子窗的顶层会被 unmap。
+预览遮罩清理器，由 launcher 在启动 Livehime 的同时拉起，连的是 Wine 实际使用的 `DISPLAY`。它订阅根窗口的 `SubstructureNotifyMask`，每来一个 `MapNotify` 以及每两秒一次的全量扫描都会检查根窗口的子窗：`override_redirect` 为真、`WM_CLASS` 是 `livehime.exe`、设了 `WM_TRANSIENT_FOR`、并且恰好只有一个同尺寸且非 override-redirect 子窗的顶层会被 unmap。
 
 这个形状对应 Wine 给 Livehime 的 `WS_EX_LAYERED` 子窗（`ViewsNativeControlContainer`，即预览画布）单独开的 X 顶层：应用把画面画进父窗口，那块顶层始终空着，于是以纯黑的样子跟着窗口走并永远压在它上面，override-redirect 又让合成器无法重新排列。弹出菜单、提示框一类窗口没有这种被包裹的子窗，因此不会命中。unmap 只改 X 侧状态，Win32 那边窗口依旧可见，应用不受影响。
 

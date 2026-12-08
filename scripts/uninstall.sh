@@ -37,11 +37,6 @@ if [ -e "$bindir/livehime-helper" ]; then
     echo "removed control command: $bindir/livehime-helper"
     removed=1
 fi
-if [ -e "$bindir/xwayland-satellite" ]; then
-    rm -f "$bindir/xwayland-satellite"
-    echo "removed satellite server: $bindir/xwayland-satellite"
-    removed=1
-fi
 
 if [ ! -d "$backup" ]; then
     if [ "$removed" -eq 0 ]; then

@@ -178,7 +178,7 @@ helper 日志默认写到 `~/.local/state/livehime-capture/helper.log`。捕获�
 `livehime-helper` 是它的控制命令，安装后即可在任何 shell 里使用；如果 `PATH` 里没有 `~/.local/bin`，先把这个目录加进去（fish 用 `fish_add_path ~/.local/bin`），否则只能写全路径调用。安装脚本发现目录不在 `PATH` 时会给出警告。
 
 ```bash
-livehime-helper status          # helper、Livehime 进程、satellite、缓存占用
+livehime-helper status          # helper、Livehime 进程、缓存占用
 livehime-helper start | stop | restart
 livehime-helper processes       # livehime.exe 与 CEF 进程及其 DISPLAY
 livehime-helper stop-app        # 关闭 Livehime，--force 追加 KILL
