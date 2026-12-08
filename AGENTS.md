@@ -50,7 +50,9 @@ LIVEHIME_BIN_DIR="$HOME/.local/bin" ./scripts/install.sh build/dxvk build/captur
 - `build`：Nix、依赖或构建配置
 - `docs`：文档
 - `test`：测试
-- `chore`：维护性工作
+- `chore`：不产生实际作用的维护性工作
+
+`chore` 只用于不影响行为的维护性改动；有实际作用的改动按实际影响归类，例如补充日志、修正检测条件用 `fix`，不要用 `chore` 掩盖。
 
 示例：
 
