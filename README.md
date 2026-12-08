@@ -133,6 +133,8 @@ satellite 会把 Wine 的每个子表面提升成独立 Wayland 顶层，其中�
 
 条件按 swapchain 格式而不是窗口尺寸判断，所以 Livehime 改变窗口大小或切换布局后依然生效。`DXVK_LIVEHIME_GAMMA=0` 关闭补偿，`=all` 会强制应用到所有 swapchain（仅用于排查）。
 
+重新构建 DXVK 之后要先把产物装进 Wine 前缀（`scripts/install.sh`，或手动把 `bin/dxgi.dll`、`d3d11.dll`、`d3d10core.dll`、`d3d9.dll` 覆盖到 `drive_c/windows/system32`），再重启 Livehime 才会加载新的 `dxgi.dll`，否则前缀里还是旧产物，调试很容易一直被这个坑住。生效时启动日志会打印 `Livehime gamma: <宽>x<高> format 10 hwnd ... hr 0`：`format 10` 是 `R16G16B16A16_FLOAT` 预览画布，`hr 0` 表示 `SetGammaControl` 成功；没有这行说明补丁没跑到。
+
 ## 目录
 
 - `src/capture/`：PipeWire helper
