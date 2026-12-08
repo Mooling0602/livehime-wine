@@ -139,6 +139,7 @@ if [ -n "$satellite_display" ]; then
     livehime_close_stray_windows() {
         local log=$1 attempt id ids empty_rounds=0
         {
+            echo "$(date +%H:%M:%S) watching for stray livehime toplevels"
             for attempt in $(seq 1 120); do
                 umbriel windows --json 2>/dev/null \
                     | grep -q '"app_id":"livehime.exe"' && break
@@ -166,9 +167,11 @@ for window in windows:
                 empty_rounds=0
                 for id in $ids; do
                     umbriel msg window-close "$id" >/dev/null 2>&1 || true
+                    echo "$(date +%H:%M:%S) closed $id"
                 done
                 sleep 1
             done
+            echo "$(date +%H:%M:%S) no stray livehime toplevels left"
         } >>"$log" 2>&1
     }
 
