@@ -10,7 +10,6 @@
 #include <fcntl.h>
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
-#include <math.h>
 #include <pipewire/pipewire.h>
 #include <signal.h>
 #include <spa/param/buffers.h>
@@ -40,7 +39,12 @@ struct capture_header
     uint32_t format;
     volatile uint32_t sequence;
     uint32_t frame_size;
+    /* CLOCK_MONOTONIC nanoseconds taken at publish time.  The DXVK side
+     * converts this to the 100ns units DXGI expects for LastPresentTime. */
     uint64_t timestamp;
+    /* Negotiated frame rate of the PipeWire stream; 0/0 when unknown. */
+    uint32_t refresh_num;
+    uint32_t refresh_den;
 };
 
 struct capture
@@ -53,12 +57,11 @@ struct capture
     uint32_t height;
     uint32_t stride;
     uint32_t format;
+    uint32_t refresh_num;
+    uint32_t refresh_den;
     uint64_t frames;
     uint64_t last_report;
 };
-
-static uint8_t srgb_lut[256];
-static int srgb_encode = 1;
 
 struct portal
 {
@@ -79,11 +82,17 @@ struct request_state
     uint32_t response;
     GVariant *results;
     gboolean done;
+    gboolean timed_out;
+    guint timeout_id;
 };
 
 static struct capture capture;
 static volatile sig_atomic_t running = 1;
 static int lock_fd = -1;
+
+/* How long the portal may take to answer a request, in seconds.  The same
+ * budget covers the method call and the Response signal. */
+#define REQUEST_TIMEOUT_SECONDS 120
 
 /* Keep a second helper from truncating the shared-memory file while the
  * first one is still talking to the portal. */
@@ -172,28 +181,9 @@ static uint64_t now_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
 }
 
-static void srgb_init(void)
-{
-    int i;
-
-    for (i = 0; i < 256; ++i)
-    {
-        double c = i / 255.0;
-        double s = c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
-        srgb_lut[i] = (uint8_t)lround(s * 255.0);
-    }
-}
-
 static int capture_init(void)
 {
     struct capture_header *header;
-    const char *env;
-
-    env = getenv("LIVEHIME_CAPTURE_SRGB");
-    /* Raw BGRA is the safe default: the encoder expects display-referred
-     * pixels, and pre-encoding here makes the stream look washed out. */
-    srgb_encode = env && strcmp(env, "1") == 0;
-    srgb_init();
 
     capture.fd = open(CAPTURE_PATH, O_RDWR | O_CREAT | O_TRUNC, 0600);
     if (capture.fd < 0)
@@ -252,23 +242,9 @@ static void capture_publish(const uint8_t *pixels, uint32_t width, uint32_t heig
     header->stride = stride;
     header->frame_size = (uint32_t)size;
     header->timestamp = now_ns();
+    header->refresh_num = capture.refresh_num;
+    header->refresh_den = capture.refresh_den;
     memcpy(header + 1, pixels, size);
-
-    /* Livehime's OBS preview decodes the duplication texture as sRGB but
-     * does not re-encode it for the preview target.  Pre-encode here so the
-     * preview matches the desktop; LIVEHIME_CAPTURE_SRGB=0 disables this. */
-    if (srgb_encode)
-    {
-        uint8_t *dst = (uint8_t *)(header + 1);
-        size_t i;
-
-        for (i = 0; i + 3 < size; i += 4)
-        {
-            dst[i + 0] = srgb_lut[dst[i + 0]];
-            dst[i + 1] = srgb_lut[dst[i + 1]];
-            dst[i + 2] = srgb_lut[dst[i + 2]];
-        }
-    }
 
     __sync_synchronize();
     header->sequence = sequence + 2;
@@ -300,6 +276,16 @@ static void on_response(GDBusConnection *connection, const char *sender, const c
     state->results = results;
     state->done = TRUE;
     g_main_loop_quit(state->loop);
+}
+
+static gboolean on_request_timeout(gpointer user_data)
+{
+    struct request_state *state = user_data;
+
+    state->timed_out = TRUE;
+    state->timeout_id = 0;
+    g_main_loop_quit(state->loop);
+    return G_SOURCE_REMOVE;
 }
 
 static char *request_path(const char *sender, const char *token)
@@ -338,7 +324,7 @@ static GVariant *portal_request(struct portal *portal, const char *interface, co
     reply = g_dbus_connection_call_sync(portal->connection,
             "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
             interface, method, parameters, G_VARIANT_TYPE("(o)"),
-            G_DBUS_CALL_FLAGS_NONE, 120000, NULL, error);
+            G_DBUS_CALL_FLAGS_NONE, REQUEST_TIMEOUT_SECONDS * 1000, NULL, error);
     if (!reply)
     {
         g_dbus_connection_signal_unsubscribe(portal->connection, subscription);
@@ -352,14 +338,25 @@ static GVariant *portal_request(struct portal *portal, const char *interface, co
     }
 
     if (!state.done)
+    {
+        state.timeout_id = g_timeout_add_seconds(REQUEST_TIMEOUT_SECONDS,
+                on_request_timeout, &state);
         g_main_loop_run(state.loop);
+        if (state.timeout_id)
+            g_source_remove(state.timeout_id);
+    }
     g_dbus_connection_signal_unsubscribe(portal->connection, subscription);
     g_variant_unref(reply);
     g_free(path);
 
-    if (!state.done)
+    if (state.timed_out)
     {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "portal request timed out");
+        return NULL;
+    }
+    if (!state.done)
+    {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "portal request cancelled");
         return NULL;
     }
 
@@ -521,8 +518,19 @@ static void on_stream_param_changed(void *data, uint32_t id, const struct spa_po
     capture.width = info.info.raw.size.width;
     capture.height = info.info.raw.size.height;
     capture.stride = capture.width * 4;
-    fprintf(stderr, "format: %dx%d, spa format %u, stride unknown\n",
-            info.info.raw.size.width, info.info.raw.size.height, info.info.raw.format);
+    if (info.info.raw.framerate.num && info.info.raw.framerate.denom)
+    {
+        capture.refresh_num = info.info.raw.framerate.num;
+        capture.refresh_den = info.info.raw.framerate.denom;
+    }
+    else if (info.info.raw.max_framerate.num && info.info.raw.max_framerate.denom)
+    {
+        capture.refresh_num = info.info.raw.max_framerate.num;
+        capture.refresh_den = info.info.raw.max_framerate.denom;
+    }
+    fprintf(stderr, "format: %dx%d @ %u/%u, spa format %u, stride unknown\n",
+            info.info.raw.size.width, info.info.raw.size.height,
+            capture.refresh_num, capture.refresh_den, info.info.raw.format);
 }
 
 static void on_stream_process(void *data)
