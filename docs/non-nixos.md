@@ -197,6 +197,8 @@ portal 随后要求选择共享屏幕；选择 Livehime 所在显示器，Livehi
 
 helper 日志默认写到 `~/.local/state/livehime-capture/helper.log`。捕获分辨率
 变化时 helper 与 DXVK 会自行跟进，不需要重启。也可以继续手动启动 helper：
+从菜单启动时 helper 跟随 Livehime 一起退出；手动启动的 helper 不跟随，
+用 `Ctrl+C` 或 `pkill -TERM livehime-capture` 结束。
 
 ```bash
 export WINEPREFIX="$HOME/.wine-livehime"

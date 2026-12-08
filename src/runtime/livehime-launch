@@ -50,6 +50,11 @@ fi
 # The helper uses its own flock, so a second launch exits immediately without
 # touching the shared-memory file. Do not wait for the portal here: the dialog
 # belongs to the helper, and Livehime should open while the user selects a screen.
+#
+# Wine's launcher exits once the application is up, so the helper watches the
+# livehime.exe process itself and stops after it goes away.
+export LIVEHIME_CAPTURE_FOLLOW=1
+
 if command -v setsid >/dev/null 2>&1; then
     setsid "$helper" >>"$log" 2>&1 &
 elif command -v nohup >/dev/null 2>&1; then
@@ -57,5 +62,7 @@ elif command -v nohup >/dev/null 2>&1; then
 else
     "$helper" >>"$log" 2>&1 &
 fi
+
+unset LIVEHIME_CAPTURE_FOLLOW
 
 exec "$@"

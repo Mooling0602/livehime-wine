@@ -108,7 +108,12 @@ Livehime 后再运行安装即可。
 helper 的日志在 `~/.local/state/livehime-capture/helper.log`，portal 选择
 屏幕的对话框会由 helper 弹出。捕获分辨率变化时 helper 会随 PipeWire 的格式
 更新尺寸，DXVK 侧按新尺寸重建纹理，不需要重启。
-原「哔哩哔哩直播姬」入口仍然保留，适合手动启动 helper 后使用。
+Livehime 退出后 helper 也会跟着结束：launcher 设置 `LIVEHIME_CAPTURE_FOLLOW=1`，
+helper 跟踪 `livehime.exe` 进程，消失 5 秒后退出。不能按父进程判断——Wine 的
+启动进程在应用就绪后就会退出。下次启动会用保存的 restore token 恢复上次
+共享的屏幕。
+原「哔哩哔哩直播姬」入口仍然保留，适合手动启动 helper 后使用；手动运行的
+helper 不跟随任何进程，用 `Ctrl+C` 或 `pkill -TERM livehime-capture` 结束。
 
 也可以继续手动启动 helper（例如排查问题时）：
 

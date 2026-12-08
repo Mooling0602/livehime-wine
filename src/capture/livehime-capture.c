@@ -7,6 +7,7 @@
  */
 
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
@@ -19,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -89,6 +91,78 @@ struct request_state
 static struct capture capture;
 static volatile sig_atomic_t running = 1;
 static int lock_fd = -1;
+
+/* livehime-launch sets LIVEHIME_CAPTURE_FOLLOW=1 when it starts the helper.
+ * Wine's launcher process exits as soon as the application is running, so the
+ * helper tracks livehime.exe itself and stops once it is gone.  Manual runs
+ * leave the variable unset and capture until they are stopped. */
+#define FOLLOW_STARTUP_SECONDS 120
+#define FOLLOW_GRACE_SECONDS 5
+
+static int livehime_running(void)
+{
+    DIR *dir;
+    struct dirent *entry;
+
+    dir = opendir("/proc");
+    if (!dir)
+        return 0;
+
+    while ((entry = readdir(dir)) != NULL)
+    {
+        char path[64];
+        char buffer[512];
+        ssize_t length;
+        size_t argv0_length;
+        size_t offset;
+        int helper = 0;
+        int fd;
+
+        if (entry->d_name[0] < '0' || entry->d_name[0] > '9')
+            continue;
+
+        snprintf(path, sizeof(path), "/proc/%s/cmdline", entry->d_name);
+        fd = open(path, O_RDONLY);
+        if (fd < 0)
+            continue;
+        length = read(fd, buffer, sizeof(buffer) - 1);
+        close(fd);
+        if (length <= 0)
+            continue;
+        buffer[length] = '\0';
+
+        /* Only the executable itself counts.  Matching the whole command
+         * line would also hit shells, editors and log tail commands that
+         * merely mention the name. */
+        argv0_length = strnlen(buffer, (size_t)length);
+        if (argv0_length < 12
+                || strcasecmp(buffer + argv0_length - 12, "livehime.exe") != 0)
+            continue;
+
+        /* The crash handler and other children also run livehime.exe; only
+         * the application process counts. */
+        for (offset = argv0_length + 1; offset < (size_t)length; )
+        {
+            const char *arg = buffer + offset;
+            size_t arg_length = strnlen(arg, (size_t)length - offset);
+
+            if (strncmp(arg, "--livehime-type=", 17) == 0)
+            {
+                helper = 1;
+                break;
+            }
+            offset += arg_length + 1;
+        }
+        if (helper)
+            continue;
+
+        closedir(dir);
+        return 1;
+    }
+
+    closedir(dir);
+    return 0;
+}
 
 /* How long the portal may take to answer a request, in seconds.  The same
  * budget covers the method call and the Response signal. */
@@ -644,12 +718,23 @@ static int pipewire_open(struct portal *portal)
 int main(int argc, char **argv)
 {
     struct portal portal = {0};
+    const char *follow_env;
+    int follow, seen = 0;
+    time_t deadline = 0, missing_since = 0;
     int lock_status;
     (void)argc; (void)argv;
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     setvbuf(stderr, NULL, _IOLBF, 0);
+
+    follow_env = getenv("LIVEHIME_CAPTURE_FOLLOW");
+    follow = follow_env && strcmp(follow_env, "1") == 0;
+    if (follow)
+    {
+        fprintf(stderr, "following the livehime process\n");
+        deadline = time(NULL) + FOLLOW_STARTUP_SECONDS;
+    }
 
     lock_status = capture_lock();
     if (lock_status <= 0)
@@ -663,7 +748,34 @@ int main(int argc, char **argv)
         return 1;
 
     while (running)
+    {
+        if (follow)
+        {
+            if (livehime_running())
+            {
+                seen = 1;
+                missing_since = 0;
+            }
+            else if (!seen)
+            {
+                if (time(NULL) >= deadline)
+                {
+                    fprintf(stderr, "livehime did not start, stopping capture\n");
+                    break;
+                }
+            }
+            else if (!missing_since)
+            {
+                missing_since = time(NULL);
+            }
+            else if (time(NULL) - missing_since >= FOLLOW_GRACE_SECONDS)
+            {
+                fprintf(stderr, "livehime exited, stopping capture\n");
+                break;
+            }
+        }
         sleep(1);
+    }
 
     fprintf(stderr, "captured %llu frames\n", (unsigned long long)capture.frames);
     if (capture.header)

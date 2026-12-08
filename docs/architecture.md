@@ -22,6 +22,15 @@
 portal 的每个请求最多等待 120 秒：方法调用和 `Response` 信号共用同一份
 预算，超时后打印错误并结束，不会无限挂住。
 
+`livehime-launch` 设置 `LIVEHIME_CAPTURE_FOLLOW=1`。helper 每秒扫描
+`/proc`，匹配命令行含 `livehime.exe`、不带 `--livehime-type=` 的进程；
+连续 5 秒找不到就把 header 的 `magic` 清零并退出，portal 会话和 PipeWire
+流随之结束。启动后 120 秒内一次都没看到该进程也会退出，避免残留。
+
+不能按父进程判断：Wine 的启动进程在应用就绪后就退出了，Livehime 真正的
+进程是它的子进程。手动启动 helper 时不设这个变量，它会一直运行到
+`SIGTERM`/`SIGINT` 或 PipeWire 报错。
+
 共享内存布局：
 
 | 字段 | 类型 | 说明 |
